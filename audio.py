@@ -1,0 +1,150 @@
+"""Analyze and restore 16-bit PCM WAV files."""
+import argparse
+from array import array
+import cmath
+from functools import cache
+import math
+from pathlib import Path
+import subprocess
+import sys
+import wave
+
+SIZE = 2048
+HOP = SIZE // 4
+WINDOW = [0.5 - 0.5 * math.cos(math.tau * i / SIZE) for i in range(SIZE)]
+
+
+@cache
+def fft_tables():
+    bits = SIZE.bit_length() - 1
+    order = [int(f"{i:0{bits}b}"[::-1], 2) for i in range(SIZE)]
+    roots = [cmath.exp(-1j * math.tau * i / SIZE) for i in range(SIZE // 2)]
+    return order, roots
+
+
+def fft(values):
+    order, roots = fft_tables()
+    data = [complex(values[i]) for i in order]
+    width = 2
+    while width <= SIZE:
+        half = width // 2
+        for base in range(0, SIZE, width):
+            for i in range(half):
+                a = base + i
+                b = a + half
+                odd = data[b] * roots[i * (SIZE // width)]
+                data[a], data[b] = data[a] + odd, data[a] - odd
+        width *= 2
+    return data
+
+
+def reduce_noise(samples, start, end, db):
+    profile = [0.0] * SIZE
+    offsets = range(start, end - SIZE + 1, HOP)
+    for offset in offsets:
+        bins = fft([sample * weight for sample, weight in zip(samples[offset:offset + SIZE], WINDOW)])
+        for i, value in enumerate(bins):
+            profile[i] += abs(value) ** 2 / len(offsets)
+
+    output = array("d", [0.0]) * len(samples)
+    normalization = array("d", [0.0]) * len(samples)
+    minimum_power = 10 ** (-db / 10)
+    for offset in range(HOP - SIZE, len(samples), HOP):
+        low = max(0, -offset)
+        high = min(SIZE, len(samples) - offset)
+        frame = [0.0] * SIZE
+        for i in range(low, high):
+            frame[i] = samples[offset + i] * WINDOW[i]
+        bins = fft(frame)
+        inverted = fft([
+            value.conjugate() * math.sqrt(max(minimum_power, 1 - 2.5 * noise / max(1e-12, abs(value) ** 2)))
+            for value, noise in zip(bins, profile)
+        ])
+        for i in range(low, high):
+            output[offset + i] += inverted[i].real * WINDOW[i] / SIZE
+            normalization[offset + i] += WINDOW[i] ** 2
+    return array("h", (
+        max(-32768, min(32767, round(value / weight)))
+        for value, weight in zip(output, normalization)
+    ))
+
+
+def pcm(data):
+    samples = array("h")
+    samples.frombytes(data)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples
+
+
+def write_wav(path, rate, channels, samples):
+    if sys.byteorder != "little":
+        samples.byteswap()
+    with path.open("xb") as stream, wave.open(stream, "wb") as wav:
+        wav.setparams((channels, 2, rate, 0, "NONE", ""))
+        wav.writeframes(samples.tobytes())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("split", "spectrum", "denoise"):
+        command = commands.add_parser(name)
+        command.add_argument("source", type=Path)
+        command.add_argument("output", type=Path)
+        if name == "denoise":
+            command.add_argument("--profile-start", type=float, required=True)
+            command.add_argument("--profile-end", type=float, required=True)
+            command.add_argument("--db", type=float, default=12)
+    args = parser.parse_args()
+
+    try:
+        with wave.open(str(args.source), "rb") as wav:
+            channels = wav.getnchannels()
+            rate = wav.getframerate()
+            frames = wav.getnframes()
+            if channels not in (1, 2) or wav.getsampwidth() != 2 or not frames:
+                raise ValueError("Expected a nonempty mono or stereo 16-bit PCM WAV.")
+            if args.command != "spectrum":
+                data = pcm(wav.readframes(frames))
+                if len(data) != channels * frames:
+                    raise ValueError("Truncated WAV data.")
+
+        if args.command == "denoise":
+            if not 0 <= args.profile_start < args.profile_end <= frames / rate or not 0 < args.db <= 30:
+                raise ValueError("Choose a profile within the audio and attenuation above 0 and at most 30 dB.")
+            start = round(args.profile_start * rate)
+            end = round(args.profile_end * rate)
+            if end - start < SIZE:
+                raise ValueError(f"Noise profile needs at least {SIZE / rate:.3f} seconds.")
+            if args.output.exists():
+                raise ValueError("Output already exists.")
+            cleaned = [reduce_noise(data[i::channels], start, end, args.db) for i in range(channels)]
+            write_wav(args.output, rate, channels, array("h", (x for row in zip(*cleaned) for x in row)))
+            return 0
+
+        if args.command == "split" and channels != 2:
+            raise ValueError("L/R split requires a stereo WAV.")
+        names = ("L", "R") if channels == 2 else ("mono",)
+        extension = ".wav" if args.command == "split" else ".png"
+        paths = [args.output / (name + extension) for name in names]
+        if any(path.exists() for path in paths):
+            raise ValueError("An output file already exists.")
+        args.output.mkdir(parents=True, exist_ok=True)
+        for index, path in enumerate(paths):
+            if args.command == "split":
+                write_wav(path, rate, 1, data[index::channels])
+            else:
+                graph = f"pan=mono|c0=c{index},showspectrumpic=s=1024x512:win_func=hann:drange=85"
+                subprocess.run([
+                    "ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-i", str(args.source.resolve()),
+                    "-lavfi", graph, "-frames:v", "1", "-update", "1", str(path.resolve()),
+                ], check=True)
+        return 0
+    except (ValueError, OSError, EOFError, wave.Error, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+
