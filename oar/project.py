@@ -1,0 +1,291 @@
+"""Versioned project persistence and source WAV verification for open-audio-restore."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from oar.audio_io import probe
+from oar.profile import NoiseProfile
+from oar.spectral import SourceFingerprint
+from oar.timeline import SampleSpan
+
+PROJECT_SCHEMA_VERSION = 1
+_FORBIDDEN_EXPORT_KEYS = frozenset(
+    {"output_path", "output_paths", "export_path", "export_paths"}
+)
+
+
+def _validate_int(value: object, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer.")
+    return value
+
+
+def _validate_non_negative_int(value: object, name: str) -> int:
+    number = _validate_int(value, name)
+    if number < 0:
+        raise ValueError(f"{name} must be a non-negative integer.")
+    return number
+
+
+def _assert_no_forbidden_export_keys(obj: object) -> None:
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if key in _FORBIDDEN_EXPORT_KEYS:
+                raise ValueError("Project files must not contain export paths.")
+            _assert_no_forbidden_export_keys(value)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _assert_no_forbidden_export_keys(item)
+
+
+def _default_fingerprint() -> SourceFingerprint:
+    return SourceFingerprint(path="", size=0, mtime_ns=0)
+
+
+@dataclass(frozen=True)
+class Project:
+    """Versioned restoration project referencing an immutable source WAV."""
+
+    schema_version: int = PROJECT_SCHEMA_VERSION
+    source_path: str = ""
+    source_fingerprint: SourceFingerprint = field(default_factory=_default_fingerprint)
+    rate_hz: int = 0
+    channels: int = 0
+    frames: int = 0
+    selections: tuple[SampleSpan, ...] = ()
+    profiles: dict[str, NoiseProfile] = field(default_factory=dict)
+    operations: tuple[dict, ...] = ()
+    renders: tuple[dict, ...] = ()
+
+    def __post_init__(self) -> None:
+        version = _validate_int(self.schema_version, "schema_version")
+        if version != PROJECT_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported project schema_version {version}; "
+                f"expected {PROJECT_SCHEMA_VERSION}."
+            )
+        if not isinstance(self.source_path, str):
+            raise ValueError("source_path must be a string.")
+        if not isinstance(self.source_fingerprint, SourceFingerprint):
+            raise ValueError("source_fingerprint must be a SourceFingerprint.")
+        _validate_non_negative_int(self.rate_hz, "rate_hz")
+        _validate_non_negative_int(self.channels, "channels")
+        _validate_non_negative_int(self.frames, "frames")
+        if not isinstance(self.selections, tuple) or any(
+            not isinstance(span, SampleSpan) for span in self.selections
+        ):
+            raise ValueError("selections must be a tuple of SampleSpan objects.")
+        if not isinstance(self.profiles, dict) or any(
+            not isinstance(key, str) or not isinstance(value, NoiseProfile)
+            for key, value in self.profiles.items()
+        ):
+            raise ValueError("profiles must be a dict mapping str to NoiseProfile.")
+        if not isinstance(self.operations, tuple) or any(
+            not isinstance(item, dict) for item in self.operations
+        ):
+            raise ValueError("operations must be a tuple of dictionaries.")
+        if not isinstance(self.renders, tuple) or any(
+            not isinstance(item, dict) for item in self.renders
+        ):
+            raise ValueError("renders must be a tuple of dictionaries.")
+        _assert_no_forbidden_export_keys(self.operations)
+        _assert_no_forbidden_export_keys(self.renders)
+
+    def to_dict(self) -> dict:
+        """Serialize the project to a JSON-compatible dictionary without export paths."""
+        _assert_no_forbidden_export_keys(self.operations)
+        _assert_no_forbidden_export_keys(self.renders)
+        return {
+            "schema_version": self.schema_version,
+            "source_path": self.source_path,
+            "source_fingerprint": {
+                "path": self.source_fingerprint.path,
+                "size": self.source_fingerprint.size,
+                "mtime_ns": self.source_fingerprint.mtime_ns,
+            },
+            "rate_hz": self.rate_hz,
+            "channels": self.channels,
+            "frames": self.frames,
+            "selections": [
+                {
+                    "start_frame": span.start_frame,
+                    "end_frame": span.end_frame,
+                }
+                for span in self.selections
+            ],
+            "profiles": {
+                profile_id: profile.to_dict()
+                for profile_id, profile in self.profiles.items()
+            },
+            "operations": list(self.operations),
+            "renders": list(self.renders),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> Project:
+        """Validate and reconstruct a Project from a dictionary."""
+        if not isinstance(data, dict):
+            raise ValueError("Project data must be a dictionary.")
+        _assert_no_forbidden_export_keys(data)
+
+        schema_version = _validate_int(data.get("schema_version"), "schema_version")
+        if schema_version != PROJECT_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported project schema_version {schema_version}; "
+                f"expected {PROJECT_SCHEMA_VERSION}."
+            )
+
+        source_path = data.get("source_path", "")
+        if not isinstance(source_path, str):
+            raise ValueError("source_path must be a string.")
+
+        raw_fp = data.get("source_fingerprint")
+        if not isinstance(raw_fp, dict):
+            raise ValueError("source_fingerprint must be a dictionary.")
+        fp_path = raw_fp.get("path")
+        if not isinstance(fp_path, str):
+            raise ValueError("source_fingerprint.path must be a string.")
+        source_fingerprint = SourceFingerprint(
+            path=fp_path,
+            size=_validate_non_negative_int(raw_fp.get("size"), "source_fingerprint.size"),
+            mtime_ns=_validate_non_negative_int(
+                raw_fp.get("mtime_ns"), "source_fingerprint.mtime_ns"
+            ),
+        )
+
+        rate_hz = _validate_non_negative_int(data.get("rate_hz", 0), "rate_hz")
+        channels = _validate_non_negative_int(data.get("channels", 0), "channels")
+        frames = _validate_non_negative_int(data.get("frames", 0), "frames")
+
+        raw_selections = data.get("selections", ())
+        if not isinstance(raw_selections, (list, tuple)):
+            raise ValueError("selections must be a list.")
+        selections: list[SampleSpan] = []
+        for idx, item in enumerate(raw_selections):
+            if not isinstance(item, dict):
+                raise ValueError(f"selections[{idx}] must be a dictionary.")
+            selections.append(
+                SampleSpan(
+                    start_frame=_validate_int(
+                        item.get("start_frame"), f"selections[{idx}].start_frame"
+                    ),
+                    end_frame=_validate_int(
+                        item.get("end_frame"), f"selections[{idx}].end_frame"
+                    ),
+                )
+            )
+
+        raw_profiles = data.get("profiles", {})
+        if not isinstance(raw_profiles, dict):
+            raise ValueError("profiles must be a dictionary.")
+        profiles: dict[str, NoiseProfile] = {}
+        for profile_id, raw_profile in raw_profiles.items():
+            if not isinstance(profile_id, str):
+                raise ValueError("Profile keys must be strings.")
+            profiles[profile_id] = NoiseProfile.from_dict(raw_profile)
+
+        raw_operations = data.get("operations", ())
+        if not isinstance(raw_operations, (list, tuple)) or any(
+            not isinstance(item, dict) for item in raw_operations
+        ):
+            raise ValueError("operations must be a list of dictionaries.")
+
+        raw_renders = data.get("renders", ())
+        if not isinstance(raw_renders, (list, tuple)) or any(
+            not isinstance(item, dict) for item in raw_renders
+        ):
+            raise ValueError("renders must be a list of dictionaries.")
+
+        return cls(
+            schema_version=schema_version,
+            source_path=source_path,
+            source_fingerprint=source_fingerprint,
+            rate_hz=rate_hz,
+            channels=channels,
+            frames=frames,
+            selections=tuple(selections),
+            profiles=profiles,
+            operations=tuple(raw_operations),
+            renders=tuple(raw_renders),
+        )
+
+
+def save_project(path: Path | str, project: Project) -> Path:
+    """Atomically save a Project as UTF-8 JSON via temp file + fsync + os.replace."""
+    dest = Path(path)
+    payload = json.dumps(project.to_dict(), indent=2) + "\n"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    temp_file = None
+    temp_path: Path | None = None
+    try:
+        temp_file = tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=dest.parent,
+            prefix=".oar-proj-",
+            suffix=".tmp",
+            delete=False,
+        )
+        temp_path = Path(temp_file.name)
+        temp_file.write(payload)
+        temp_file.flush()
+        os.fsync(temp_file.fileno())
+        temp_file.close()
+        temp_file = None
+        os.replace(temp_path, dest)
+        temp_path = None
+        return dest
+    except BaseException:
+        if temp_file is not None:
+            try:
+                temp_file.close()
+            except Exception:
+                pass
+        if temp_path is not None:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+def load_project(path: Path | str) -> Project:
+    """Load and validate a Project from a UTF-8 JSON file."""
+    source = Path(path)
+    data = json.loads(source.read_text(encoding="utf-8"))
+    return Project.from_dict(data)
+
+
+def resolve_project_source(
+    project: Project,
+    candidate_path: Path | str | None = None,
+) -> Path:
+    """Resolve and verify the project's source WAV (or a manually relinked candidate)."""
+    raw_target = candidate_path if candidate_path is not None else project.source_path
+    target = Path(raw_target)
+    if not str(raw_target) or not target.is_file():
+        raise FileNotFoundError(f"Source WAV not found: {target}")
+
+    info = probe(target)
+    fp = SourceFingerprint.from_path(target)
+
+    if candidate_path is None:
+        if fp != project.source_fingerprint:
+            raise ValueError("Source WAV changed on disk since project was saved.")
+    else:
+        if (fp.size, info.rate_hz, info.channels, info.frames) != (
+            project.source_fingerprint.size,
+            project.rate_hz,
+            project.channels,
+            project.frames,
+        ):
+            raise ValueError(
+                "Relinked WAV does not match project source fingerprint/format."
+            )
+
+    return target.resolve()

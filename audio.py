@@ -4,12 +4,17 @@ from array import array
 import cmath
 from functools import cache
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
 import wave
 
 from oar.audio_io import probe, split_wav
+from oar.profile import learn_profile
+from oar.render import ProfileDenoiseOp, RenderCancelled, RenderRequest, render
+from oar.spectral import StftConfig
+from oar.timeline import SampleSpan
 
 SIZE = 2048
 HOP = SIZE // 4
@@ -111,6 +116,7 @@ def main():
             command.add_argument("--profile-start", type=float, required=True)
             command.add_argument("--profile-end", type=float, required=True)
             command.add_argument("--db", type=float, default=12)
+            command.add_argument("--residual", type=Path, default=None)
     args = parser.parse_args()
 
     try:
@@ -130,14 +136,31 @@ def main():
             end = round(args.profile_end * rate)
             if end - start < SIZE:
                 raise ValueError(f"Noise profile needs at least {SIZE / rate:.3f} seconds.")
-            if args.output.exists():
+            if os.path.lexists(args.output):
                 raise ValueError("Output already exists.")
-            with wave.open(str(args.source), "rb") as wav:
-                data = pcm(wav.readframes(frames))
-                if len(data) != channels * frames:
-                    raise ValueError("Truncated WAV data.")
-            cleaned = [reduce_noise(data[i::channels], start, end, args.db) for i in range(channels)]
-            write_wav(args.output, rate, channels, array("h", (x for row in zip(*cleaned) for x in row)))
+            if args.residual is not None and os.path.lexists(args.residual):
+                raise ValueError("Output already exists.")
+            cfg = StftConfig(fft_size=SIZE, hop_size=HOP)
+            profile = learn_profile(
+                args.source,
+                SampleSpan(start, end),
+                config=cfg,
+                info=info,
+            )
+            outputs = ("treated", "residual") if args.residual is not None else ("treated",)
+            output_paths = {"treated": args.output}
+            if args.residual is not None:
+                output_paths["residual"] = args.residual
+            render(
+                RenderRequest(
+                    source=args.source,
+                    operations=(ProfileDenoiseOp(profile_id=profile.profile_id, limit_db=args.db),),
+                    outputs=outputs,
+                    output_paths=output_paths,
+                    profiles={profile.profile_id: profile},
+                    config=cfg,
+                )
+            )
             return 0
 
         names = info.channel_names
@@ -152,7 +175,7 @@ def main():
                 "-lavfi", graph, "-frames:v", "1", "-update", "1", str(path.resolve()),
             ], check=True)
         return 0
-    except (ValueError, OSError, EOFError, wave.Error, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, EOFError, wave.Error, subprocess.CalledProcessError, RenderCancelled) as error:
         parser.exit(1, f"{error}\n")
 
 

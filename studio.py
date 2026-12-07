@@ -1,11 +1,11 @@
 """Windows desktop interface for open-audio-restore."""
 from __future__ import annotations
 
+import json
+import math
 import os
 from pathlib import Path
 import shutil
-import subprocess
-import sys
 import tempfile
 import threading
 import tkinter as tk
@@ -14,6 +14,16 @@ import wave
 import winsound
 
 from oar.audio_io import probe
+from oar.profile import NoiseProfile, learn_profile
+from oar.project import Project, load_project, resolve_project_source, save_project
+from oar.render import (
+    ProfileDenoiseOp,
+    RenderCancelled,
+    RenderOperation,
+    RenderRequest,
+    SpectralGainOp,
+    render,
+)
 from oar.spectral import (
     PALETTES,
     SourceFingerprint,
@@ -21,12 +31,39 @@ from oar.spectral import (
     StftConfig,
     render_ppm,
 )
-from oar.timeline import AudioInfo, SampleSpan, frame_to_seconds, seconds_to_frame
+from oar.timeline import (
+    AudioInfo,
+    FrequencyBand,
+    SampleSpan,
+    frame_to_seconds,
+    seconds_to_frame,
+)
 
 ROOT = Path(__file__).resolve().parent
-ENGINE = ROOT / "audio.py"
 WIDTH, HEIGHT = 512, 256
 CACHE_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _operation_from_dict(data: dict) -> RenderOperation:
+    op_type = data.get("type")
+    if op_type == "profile_denoise":
+        return ProfileDenoiseOp.from_dict(data)
+    if op_type == "spectral_gain":
+        return SpectralGainOp.from_dict(data)
+    raise ValueError(f"Tipo de operação desconhecido: {op_type!r}")
+
+
+def _parse_float(value: str, label: str) -> float:
+    text = value.strip().replace(",", ".")
+    if not text:
+        raise ValueError(f"Informe {label}.")
+    try:
+        number = float(text)
+    except ValueError as error:
+        raise ValueError(f"{label} inválido.") from error
+    if not math.isfinite(number):
+        raise ValueError(f"{label} deve ser finito.")
+    return number
 
 
 def _default_palette() -> str:
@@ -131,17 +168,23 @@ class Studio:
         self.source: Path | None = None
         self.fingerprint: SourceFingerprint | None = None
         self.cleaned: Path | None = None
+        self.residual: Path | None = None
         self.channels = 0
         self.duration = 0.0
         self.view_span: SampleSpan | None = None
         self.selection_span: SampleSpan | None = None
+        self.profiles: dict[str, NoiseProfile] = {}
+        self.operations: list[RenderOperation] = []
+        self.render_history: list[dict] = []
         self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
         self.stft_config = StftConfig()
         self._cache_lock = threading.Lock()
         self.render_seq = 0
         self.last_views = []
-        self.job = None
-        self.log = None
+        self.render_job_active = False
+        self._cancel_event = threading.Event()
+        self._job_seq = 0
+        self._pending_close = False
         self.plots: list[tk.Canvas] = []
         self.plot_items: list[int] = []
         self.images: list[tk.PhotoImage] = []
@@ -150,14 +193,14 @@ class Studio:
         self._closed = False
 
         window.title("open-audio-restore")
-        window.minsize(590, 760)
+        window.minsize(640, 780)
         window.configure(bg="#101820")
         style = ttk.Style(window)
         style.theme_use("clam")
         style.configure("TFrame", background="#101820")
         style.configure("TLabel", background="#101820", foreground="#d9e7eb")
-        style.configure("Title.TLabel", font=("Segoe UI", 19, "bold"), foreground="#f4f9f9")
-        style.configure("TButton", padding=(9, 6))
+        style.configure("Title.TLabel", font=("Segoe UI", 18, "bold"), foreground="#f4f9f9")
+        style.configure("TButton", padding=(8, 4))
         style.configure("Nav.TButton", padding=(7, 3))
         style.configure("Accent.TButton", background="#8ce1cf", foreground="#102522")
         style.map(
@@ -173,24 +216,43 @@ class Studio:
             arrowcolor="#d9e7eb",
         )
 
-        frame = ttk.Frame(window, padding=(24, 14))
+        frame = ttk.Frame(window, padding=(18, 10))
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="open-audio-restore", style="Title.TLabel").pack(anchor="w")
         self.filename = tk.StringVar(value="Nenhum WAV aberto")
-        ttk.Label(frame, textvariable=self.filename, wraplength=530).pack(anchor="w", pady=(3, 10))
+        ttk.Label(frame, textvariable=self.filename, wraplength=590).pack(anchor="w", pady=(2, 6))
 
-        actions = ttk.Frame(frame)
-        actions.pack(fill="x")
-        self.open_button = ttk.Button(actions, text="Abrir WAV", command=self.choose)
-        self.before_button = ttk.Button(actions, text="Ouvir antes", command=lambda: self.play(self.source))
-        self.after_button = ttk.Button(actions, text="Ouvir depois", command=lambda: self.play(self.cleaned))
-        self.stop_button = ttk.Button(actions, text="Parar", command=self.stop_playback)
-        self.save_button = ttk.Button(actions, text="Salvar WAV", command=self.export)
-        for button in (self.open_button, self.before_button, self.after_button, self.stop_button, self.save_button):
+        file_actions = ttk.Frame(frame)
+        file_actions.pack(fill="x")
+        self.open_button = ttk.Button(file_actions, text="Abrir WAV", command=self.choose)
+        self.open_project_button = ttk.Button(
+            file_actions, text="Abrir projeto", command=self.open_project_dialog
+        )
+        self.save_project_button = ttk.Button(
+            file_actions, text="Salvar projeto", command=self.save_project_dialog
+        )
+        self.save_button = ttk.Button(file_actions, text="Salvar WAV", command=self.export)
+        for button in (
+            self.open_button,
+            self.open_project_button,
+            self.save_project_button,
+            self.save_button,
+        ):
+            button.pack(side="left", padx=(0, 5))
+
+        playback = ttk.Frame(frame)
+        playback.pack(fill="x", pady=(5, 0))
+        self.before_button = ttk.Button(playback, text="Ouvir antes", command=lambda: self.play(self.source))
+        self.after_button = ttk.Button(playback, text="Ouvir depois", command=lambda: self.play(self.cleaned))
+        self.residual_button = ttk.Button(
+            playback, text="Ouvir resíduo", command=lambda: self.play(self.residual)
+        )
+        self.stop_button = ttk.Button(playback, text="Parar", command=self.stop_playback)
+        for button in (self.before_button, self.after_button, self.residual_button, self.stop_button):
             button.pack(side="left", padx=(0, 5))
 
         nav = ttk.Frame(frame)
-        nav.pack(fill="x", pady=(8, 2))
+        nav.pack(fill="x", pady=(6, 2))
         self.zoom_in_button = ttk.Button(nav, text="Zoom +", style="Nav.TButton", command=self.zoom_in)
         self.zoom_out_button = ttk.Button(nav, text="Zoom -", style="Nav.TButton", command=self.zoom_out)
         self.reset_zoom_button = ttk.Button(nav, text="Ver tudo", style="Nav.TButton", command=self.reset_zoom)
@@ -227,21 +289,45 @@ class Studio:
         profile.pack(fill="x", pady=(4, 0))
         self.start = tk.StringVar(value="0")
         self.end = tk.StringVar()
-        for label, variable in (("Início (s)", self.start), ("Fim (s)", self.end)):
-            ttk.Label(profile, text=label).pack(side="left", padx=(0, 5))
-            entry = ttk.Entry(profile, width=8, textvariable=variable)
-            entry.pack(side="left", padx=(0, 12))
+        self.reduction_db = tk.StringVar(value="12")
+        for label, variable, width in (
+            ("Início (s)", self.start, 8),
+            ("Fim (s)", self.end, 8),
+            ("Redução (dB)", self.reduction_db, 5),
+        ):
+            ttk.Label(profile, text=label).pack(side="left", padx=(0, 4))
+            entry = ttk.Entry(profile, width=width, textvariable=variable)
+            entry.pack(side="left", padx=(0, 8))
         self.process_button = ttk.Button(profile, text="Reduzir ruído", style="Accent.TButton", command=self.process)
-        self.process_button.pack(side="left")
+        self.process_button.pack(side="left", padx=(0, 5))
+        self.cancel_button = ttk.Button(profile, text="Cancelar", command=self.cancel_render)
+        self.cancel_button.pack(side="left")
+
+        mask_row = ttk.Frame(frame)
+        mask_row.pack(fill="x", pady=(4, 0))
+        self.freq_low = tk.StringVar(value="100")
+        self.freq_high = tk.StringVar(value="1000")
+        self.mask_gain_db = tk.StringVar(value="-12")
+        for label, variable, width in (
+            ("Freq mín (Hz)", self.freq_low, 7),
+            ("Freq máx (Hz)", self.freq_high, 7),
+            ("Ganho (dB)", self.mask_gain_db, 5),
+        ):
+            ttk.Label(mask_row, text=label).pack(side="left", padx=(0, 4))
+            entry = ttk.Entry(mask_row, width=width, textvariable=variable)
+            entry.pack(side="left", padx=(0, 8))
+        self.mask_button = ttk.Button(mask_row, text="Aplicar máscara", command=self.apply_mask)
+        self.mask_button.pack(side="left")
+
         self.status = tk.StringVar(value="Abra um WAV PCM de 16 bits.")
-        ttk.Label(frame, textvariable=self.status, wraplength=530).pack(anchor="w", pady=(8, 0))
+        ttk.Label(frame, textvariable=self.status, wraplength=590).pack(anchor="w", pady=(6, 0))
         self.start.trace_add("write", self.on_entries_change)
         self.end.trace_add("write", self.on_entries_change)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_buttons()
 
     def refresh_buttons(self):
-        idle = self.job is None
+        idle = not self.render_job_active
         loaded = self.info is not None and self.view_span is not None
         can_zoom_in = False
         can_zoom_out = False
@@ -256,11 +342,19 @@ class Studio:
 
         for button, enabled in (
             (self.open_button, idle),
+            (self.open_project_button, idle),
+            (
+                self.save_project_button,
+                idle and loaded and self.source is not None and self.fingerprint is not None,
+            ),
+            (self.save_button, idle and self.cleaned is not None),
             (self.before_button, self.source is not None),
-            (self.stop_button, self.source is not None),
             (self.after_button, self.cleaned is not None),
-            (self.save_button, self.cleaned is not None),
+            (self.residual_button, self.residual is not None),
+            (self.stop_button, self.source is not None),
             (self.process_button, idle and loaded and bool(self.plots)),
+            (self.mask_button, idle and loaded and bool(self.plots)),
+            (self.cancel_button, self.render_job_active),
             (self.zoom_in_button, can_zoom_in),
             (self.zoom_out_button, can_zoom_out),
             (self.reset_zoom_button, can_zoom_out),
@@ -274,16 +368,16 @@ class Studio:
         if path:
             self.open_wav(Path(path))
 
-    def open_wav(self, path):
-        if self.job:
-            return
+    def open_wav(self, path) -> bool:
+        if self.render_job_active:
+            return False
         resolved = Path(path).resolve()
         try:
             info = probe(resolved)
             fingerprint = SourceFingerprint.from_path(resolved)
         except (OSError, EOFError, ValueError, wave.Error) as error:
             messagebox.showerror("Abrir WAV", str(error))
-            return
+            return False
         self.stop_playback()
         self.render_seq += 1
         self.info = info
@@ -294,6 +388,10 @@ class Studio:
         self.view_span = SampleSpan(0, info.frames)
         self.selection_span = None
         self.cleaned = None
+        self.residual = None
+        self.profiles = {}
+        self.operations = []
+        self.render_history = []
         self.anchor_frame = None
         self.last_views = []
         with self._cache_lock:
@@ -304,6 +402,7 @@ class Studio:
         self.status.set("Renderizando espectrograma…")
         self.refresh_buttons()
         self.request_render(check_source=False)
+        return True
 
     def _build_plots(self):
         for child in self.plots_frame.winfo_children():
@@ -357,6 +456,7 @@ class Studio:
             with self._cache_lock:
                 self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
             self.cleaned = None
+            self.residual = None
             self.last_views = []
             self.status.set(f"Arquivo original indisponível: {error}")
             self.refresh_buttons()
@@ -370,6 +470,10 @@ class Studio:
         with self._cache_lock:
             self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
         self.cleaned = None
+        self.residual = None
+        self.profiles = {}
+        self.operations = []
+        self.render_history = []
         self.last_views = []
 
         try:
@@ -463,7 +567,7 @@ class Studio:
         for canvas, item_id, photo in zip(self.plots, self.plot_items, self.images):
             canvas.itemconfigure(item_id, image=photo)
         self.refresh_selection()
-        if self.job is None and self.status.get() == "Renderizando espectrograma…":
+        if not self.render_job_active and self.status.get() == "Renderizando espectrograma…":
             self.status.set("Arraste no espectrograma um trecho com apenas ruído.")
 
     def _handle_render_error(self, seq, message):
@@ -620,78 +724,366 @@ class Studio:
                     tags="interval",
                 )
 
-    def process(self):
-        if self.info is None or self.source is None:
-            return
-        if self._check_source_changed():
-            return
+    def _next_profile_id(self) -> str:
+        idx = len(self.profiles) + 1
+        while f"profile-{idx}" in self.profiles:
+            idx += 1
+        return f"profile-{idx}"
+
+    def _valid_selection(self) -> SampleSpan | None:
         if (
-            self.selection_span is None
+            self.info is None
+            or self.selection_span is None
             or self.selection_span.frames <= 0
             or self.selection_span.end_frame > self.info.frames
         ):
+            return None
+        return self.selection_span
+
+    def process(self):
+        if self.render_job_active or self.info is None or self.source is None or self.fingerprint is None:
+            return
+        if self._check_source_changed():
+            return
+        selection = self._valid_selection()
+        if selection is None:
             self.status.set("Selecione um intervalo de ruído válido.")
             return
-        start = frame_to_seconds(self.selection_span.start_frame, self.info.rate_hz)
-        end = frame_to_seconds(self.selection_span.end_frame, self.info.rate_hz)
-        self.stop_playback()
-        self.cleaned = None
-        output = Path(tempfile.mkdtemp(dir=self.workspace)) / "tratado.wav"
+        try:
+            limit_db = _parse_float(self.reduction_db.get(), "Redução (dB)")
+            if not (0.0 < limit_db <= 30.0):
+                raise ValueError("Redução (dB) deve estar entre 0 e 30.")
+        except ValueError as error:
+            self.status.set(str(error))
+            return
 
-        def completed():
-            self.cleaned = output
-            self.status.set("Tratamento concluído. Compare Ouvir antes e Ouvir depois.")
+        profile_id = self._next_profile_id()
+        source = self.source
+        info = self.info
+        config = self.stft_config
+        existing_profiles = dict(self.profiles)
+        existing_ops = tuple(self.operations)
 
-        self.run_engine(
-            "Reduzindo ruído…",
-            [
-                "denoise",
-                self.source,
-                output,
-                "--profile-start",
-                f"{start:.9f}",
-                "--profile-end",
-                f"{end:.9f}",
-            ],
-            completed,
+        def build_step(cancel_event: threading.Event):
+            if cancel_event.is_set():
+                raise RenderCancelled("Render cancelled.")
+            profile = learn_profile(
+                source,
+                selection,
+                config=config,
+                profile_id=profile_id,
+                info=info,
+            )
+            if cancel_event.is_set():
+                raise RenderCancelled("Render cancelled.")
+            op = ProfileDenoiseOp(profile_id=profile.profile_id, limit_db=limit_db)
+            profiles_map = dict(existing_profiles)
+            profiles_map[profile.profile_id] = profile
+            return (
+                (*existing_ops, op),
+                profiles_map,
+                op,
+                profile,
+                profile.warnings,
+            )
+
+        self._start_render_job(
+            label="Reduzindo ruído…",
+            build_step=build_step,
+            done_message="Tratamento concluído. Compare antes, depois e resíduo.",
         )
 
-    def run_engine(self, status, args, completed):
-        self.status.set(status)
-        self.log = tempfile.TemporaryFile(dir=self.workspace)
+    def apply_mask(self):
+        if self.render_job_active or self.info is None or self.source is None or self.fingerprint is None:
+            return
+        if self._check_source_changed():
+            return
+        selection = self._valid_selection()
+        if selection is None:
+            self.status.set("Selecione um intervalo de tempo válido para a máscara.")
+            return
         try:
-            self.job = subprocess.Popen(
-                [sys.executable, str(ENGINE), *map(str, args)],
-                stdout=self.log,
-                stderr=self.log,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        except OSError as error:
-            self.log.close()
-            self.log = None
+            low_hz = _parse_float(self.freq_low.get(), "Freq mín (Hz)")
+            high_hz = _parse_float(self.freq_high.get(), "Freq máx (Hz)")
+            gain_db = _parse_float(self.mask_gain_db.get(), "Ganho (dB)")
+            band = FrequencyBand(low_hz, high_hz)
+            band.validate_for(self.info.rate_hz)
+            op = SpectralGainOp(span=selection, band=band, gain_db=gain_db)
+        except ValueError as error:
             self.status.set(str(error))
-            self.refresh_buttons()
             return
-        self.refresh_buttons()
-        self.window.after(60, self.poll, completed)
 
-    def poll(self, completed):
-        code = self.job.poll()
-        if code is None:
-            self.window.after(60, self.poll, completed)
+        existing_profiles = dict(self.profiles)
+        existing_ops = tuple(self.operations)
+
+        def build_step(cancel_event: threading.Event):
+            if cancel_event.is_set():
+                raise RenderCancelled("Render cancelled.")
+            return ((*existing_ops, op), existing_profiles, op, None, ())
+
+        self._start_render_job(
+            label="Aplicando máscara espectral…",
+            build_step=build_step,
+            done_message="Máscara aplicada. Compare antes, depois e resíduo.",
+        )
+
+    def _start_render_job(self, *, label: str, build_step, done_message: str):
+        if self.info is None or self.source is None or self.fingerprint is None:
             return
-        self.job = None
-        self.log.seek(0)
-        details = self.log.read().decode("utf-8", errors="replace").strip()
-        self.log.close()
-        self.log = None
-        if code:
-            self.status.set(details[-460:] or "Falha ao processar o WAV.")
-        else:
+        self.stop_playback()
+        self.render_job_active = True
+        self._cancel_event = threading.Event()
+        cancel_event = self._cancel_event
+        self._job_seq += 1
+        job_seq = self._job_seq
+
+        source = self.source
+        fingerprint = self.fingerprint
+        config = self.stft_config
+        job_dir = Path(tempfile.mkdtemp(dir=self.workspace))
+        treated_path = job_dir / "tratado.wav"
+        residual_path = job_dir / "residuo.wav"
+
+        self.status.set(label)
+        self.refresh_buttons()
+
+        def worker():
+            last_pct = -1
+            profile_warnings: tuple[str, ...] = ()
+
+            def on_event(event: dict):
+                nonlocal last_pct
+                if cancel_event.is_set() or self._closed:
+                    return
+                pct = int(round(float(event.get("progress", 0.0)) * 100))
+                if pct != last_pct:
+                    last_pct = pct
+                    self._schedule(
+                        self._on_render_progress,
+                        job_seq,
+                        label,
+                        pct,
+                        profile_warnings,
+                    )
+
             try:
-                completed()
-            except (OSError, tk.TclError) as error:
-                self.status.set(str(error))
+                operations, profiles_map, new_op, new_profile, profile_warnings = build_step(
+                    cancel_event
+                )
+                if profile_warnings and not cancel_event.is_set():
+                    self._schedule(
+                        self._on_render_progress,
+                        job_seq,
+                        label,
+                        0,
+                        profile_warnings,
+                    )
+                request = RenderRequest(
+                    source=source,
+                    operations=operations,
+                    outputs=("treated", "residual"),
+                    output_paths={"treated": treated_path, "residual": residual_path},
+                    profiles=profiles_map,
+                    config=config,
+                    expected_fingerprint=fingerprint,
+                )
+                result = render(
+                    request,
+                    on_event=on_event,
+                    is_cancelled=cancel_event.is_set,
+                )
+                if cancel_event.is_set():
+                    raise RenderCancelled("Render cancelled.")
+            except RenderCancelled:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                self._schedule(self._on_render_cancelled, job_seq)
+                return
+            except Exception as error:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                self._schedule(self._on_render_error, job_seq, str(error))
+                return
+
+            self._schedule(
+                self._on_render_success,
+                job_seq,
+                job_dir,
+                treated_path,
+                residual_path,
+                new_op,
+                new_profile,
+                result,
+                profile_warnings,
+                done_message,
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_render_progress(
+        self,
+        job_seq: int,
+        label: str,
+        pct: int,
+        warnings: tuple[str, ...],
+    ):
+        if self._closed or job_seq != self._job_seq or not self.render_job_active:
+            return
+        if self._cancel_event.is_set():
+            return
+        prefix = f"{label} {pct}%"
+        if warnings:
+            self.status.set(f"{prefix} · Aviso: {warnings[0]}")
+        else:
+            self.status.set(prefix)
+
+    def _finish_render_job(self):
+        self.render_job_active = False
+        self.refresh_buttons()
+        if self._pending_close and not self._closed:
+            self._pending_close = False
+            self.close()
+
+    def _on_render_cancelled(self, job_seq: int):
+        if self._closed or job_seq != self._job_seq:
+            return
+        self.status.set("Processamento cancelado.")
+        self._finish_render_job()
+
+    def _on_render_error(self, job_seq: int, message: str):
+        if self._closed or job_seq != self._job_seq:
+            return
+        self.status.set(message or "Falha ao processar o WAV.")
+        self._finish_render_job()
+
+    def _on_render_success(
+        self,
+        job_seq: int,
+        job_dir: Path,
+        treated_path: Path,
+        residual_path: Path,
+        new_op: RenderOperation,
+        new_profile: NoiseProfile | None,
+        result,
+        profile_warnings: tuple[str, ...],
+        done_message: str,
+    ):
+        if self._closed or job_seq != self._job_seq:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            return
+        if self._cancel_event.is_set():
+            shutil.rmtree(job_dir, ignore_errors=True)
+            self._on_render_cancelled(job_seq)
+            return
+        if new_profile is not None:
+            self.profiles[new_profile.profile_id] = new_profile
+        self.operations.append(new_op)
+        self.render_history.append(
+            {
+                "frames": result.frames,
+                "rate_hz": result.rate_hz,
+                "channels": result.channels,
+                "duration_s": result.duration_s,
+                "clipped_samples": result.clipped_samples,
+                "output_hashes": dict(result.output_hashes),
+                "warnings": list(result.warnings),
+            }
+        )
+        self.cleaned = treated_path
+        self.residual = residual_path
+        all_warnings = (*profile_warnings, *result.warnings)
+        if all_warnings:
+            self.status.set(f"{done_message} Aviso: {' '.join(all_warnings)}")
+        else:
+            self.status.set(done_message)
+        self._finish_render_job()
+
+    def cancel_render(self):
+        if not self.render_job_active:
+            return
+        self._cancel_event.set()
+        self.status.set("Cancelando…")
+
+    def save_project_dialog(self):
+        if (
+            self.render_job_active
+            or self.info is None
+            or self.source is None
+            or self.fingerprint is None
+        ):
+            return
+        if self._check_source_changed():
+            return
+        name = filedialog.asksaveasfilename(
+            defaultextension=".oar.json",
+            filetypes=[("Projeto OAR", "*.oar.json"), ("JSON", "*.json")],
+            initialfile=f"{self.source.stem}.oar.json",
+        )
+        if not name:
+            return
+        selections = (
+            (self.selection_span,)
+            if self.selection_span is not None and self.selection_span.frames > 0
+            else ()
+        )
+        try:
+            project = Project(
+                source_path=str(self.source),
+                source_fingerprint=self.fingerprint,
+                rate_hz=self.info.rate_hz,
+                channels=self.info.channels,
+                frames=self.info.frames,
+                selections=selections,
+                profiles=dict(self.profiles),
+                operations=tuple(op.to_dict() for op in self.operations),
+                renders=tuple(self.render_history),
+            )
+            saved = save_project(Path(name), project)
+            self.status.set(f"Projeto salvo: {saved.name}")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Salvar projeto", str(error))
+
+    def open_project_dialog(self):
+        if self.render_job_active:
+            return
+        name = filedialog.askopenfilename(
+            filetypes=[("Projeto OAR", "*.oar.json"), ("JSON", "*.json")],
+        )
+        if not name:
+            return
+        project_path = Path(name)
+        try:
+            project = load_project(project_path)
+            restored_ops = [_operation_from_dict(item) for item in project.operations]
+            try:
+                resolved_source = resolve_project_source(project)
+            except FileNotFoundError:
+                relink = filedialog.askopenfilename(
+                    title="Religar WAV original do projeto",
+                    filetypes=[("WAV", "*.wav")],
+                )
+                if not relink:
+                    self.status.set("Abertura de projeto cancelada.")
+                    return
+                resolved_source = resolve_project_source(
+                    project, candidate_path=Path(relink)
+                )
+        except (OSError, EOFError, ValueError, json.JSONDecodeError, wave.Error) as error:
+            messagebox.showerror("Abrir projeto", str(error))
+            return
+
+        if not self.open_wav(resolved_source) or self.info is None:
+            return
+        self.profiles = dict(project.profiles)
+        self.operations = restored_ops
+        self.render_history = [dict(item) for item in project.renders]
+        if project.selections:
+            last_sel = project.selections[-1]
+            if 0 <= last_sel.start_frame < last_sel.end_frame <= self.info.frames:
+                self.selection_span = last_sel
+                start_s = frame_to_seconds(last_sel.start_frame, self.info.rate_hz)
+                end_s = frame_to_seconds(last_sel.end_frame, self.info.rate_hz)
+                self._set_entries(f"{start_s:.6f}", f"{end_s:.6f}")
+                self.refresh_selection()
+        self.status.set(f"Projeto carregado: {project_path.name}")
         self.refresh_buttons()
 
     def play(self, path):
@@ -727,8 +1119,10 @@ class Studio:
                 messagebox.showerror("Salvar WAV", str(error))
 
     def close(self):
-        if self.job:
-            self.status.set("Aguarde o processamento para fechar.")
+        if self.render_job_active:
+            self._cancel_event.set()
+            self._pending_close = True
+            self.status.set("Cancelando…")
             return
         self._closed = True
         self.render_seq += 1
