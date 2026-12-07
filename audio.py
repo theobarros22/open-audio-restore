@@ -92,6 +92,8 @@ def main():
         command = commands.add_parser(name)
         command.add_argument("source", type=Path)
         command.add_argument("output", type=Path)
+        if name == "spectrum":
+            command.add_argument("--no-legend", action="store_true")
         if name == "denoise":
             command.add_argument("--profile-start", type=float, required=True)
             command.add_argument("--profile-end", type=float, required=True)
@@ -135,7 +137,7 @@ def main():
             if args.command == "split":
                 write_wav(path, rate, 1, data[index::channels])
             else:
-                graph = f"pan=mono|c0=c{index},showspectrumpic=s=1024x512:win_func=hann:drange=85"
+                graph = f"pan=mono|c0=c{index},showspectrumpic=s=1024x512:win_func=hann:drange=85:legend={int(not args.no_legend)}"
                 subprocess.run([
                     "ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-i", str(args.source.resolve()),
                     "-lavfi", graph, "-frames:v", "1", "-update", "1", str(path.resolve()),

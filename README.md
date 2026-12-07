@@ -18,3 +18,7 @@ Contribuições são bem-vindas via issues e pull requests. Descreva o caso de u
 ## Licença
 
 MIT. Preserve o aviso de copyright e a licença ao redistribuir o código.
+
+## Interface Windows
+
+Abra **Abrir Studio.cmd** ou execute `python studio.py` na raiz. Use **Abrir WAV**, arraste no espectrograma um trecho com apenas ruído (ou informe início e fim em segundos) e clique em **Reduzir ruído**. Compare **Ouvir antes** e **Ouvir depois**, depois use **Salvar WAV** para criar outro arquivo. A interface usa Tkinter e winsound do Python para Windows e o FFmpeg existente no PATH. A reprodução começa do início de cada versão.
