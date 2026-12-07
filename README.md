@@ -22,3 +22,7 @@ MIT. Preserve o aviso de copyright e a licença ao redistribuir o código.
 ## Interface Windows
 
 Abra **Abrir Studio.cmd** ou execute `python studio.py` na raiz. Use **Abrir WAV**, arraste no espectrograma um trecho com apenas ruído (ou informe início e fim em segundos) e clique em **Reduzir ruído**. Compare **Ouvir antes** e **Ouvir depois**, depois use **Salvar WAV** para criar outro arquivo. A interface usa Tkinter e winsound do Python para Windows e o FFmpeg existente no PATH. A reprodução começa do início de cada versão.
+
+### Perfil de redução
+
+O filtro suaviza o ganho entre frequências vizinhas e entre janelas consecutivas. Ele reage rapidamente a aumentos de energia e aplica mais atenuação gradualmente, para reduzir mudanças bruscas sem atrasar o início de sílabas. A redução usa um trecho de ruído relativamente estável. Para interferência de música ou outras vozes, avalie separação de fontes como etapa independente.

@@ -48,7 +48,8 @@ def reduce_noise(samples, start, end, db):
 
     output = array("d", [0.0]) * len(samples)
     normalization = array("d", [0.0]) * len(samples)
-    minimum_power = 10 ** (-db / 10)
+    minimum_gain = 10 ** (-db / 20)
+    previous = None
     for offset in range(HOP - SIZE, len(samples), HOP):
         low = max(0, -offset)
         high = min(SIZE, len(samples) - offset)
@@ -56,10 +57,20 @@ def reduce_noise(samples, start, end, db):
         for i in range(low, high):
             frame[i] = samples[offset + i] * WINDOW[i]
         bins = fft(frame)
-        inverted = fft([
-            value.conjugate() * math.sqrt(max(minimum_power, 1 - 2.5 * noise / max(1e-12, abs(value) ** 2)))
+        # Smooth the mask to reduce isolated tonal artifacts between neighboring bins.
+        gains = [
+            max(minimum_gain, math.sqrt(max(0.0, 1 - 2.1 * noise / max(1e-12, abs(value) ** 2))))
             for value, noise in zip(bins, profile)
-        ])
+        ]
+        gains = [
+            0.025 * gains[i - 1] + 0.95 * gain + 0.025 * gains[(i + 1) % SIZE]
+            for i, gain in enumerate(gains)
+        ]
+        if previous is not None:
+            # Open quickly on transients and increase attenuation gradually.
+            gains = [gain if gain >= old else 0.88 * gain + 0.12 * old for gain, old in zip(gains, previous)]
+        previous = gains
+        inverted = fft([value.conjugate() * gain for value, gain in zip(bins, gains)])
         for i in range(low, high):
             output[offset + i] += inverted[i].real * WINDOW[i] / SIZE
             normalization[offset + i] += WINDOW[i] ** 2
