@@ -9,6 +9,8 @@ import subprocess
 import sys
 import wave
 
+from oar.audio_io import probe, split_wav
+
 SIZE = 2048
 HOP = SIZE // 4
 WINDOW = [0.5 - 0.5 * math.cos(math.tau * i / SIZE) for i in range(SIZE)]
@@ -112,19 +114,17 @@ def main():
     args = parser.parse_args()
 
     try:
-        with wave.open(str(args.source), "rb") as wav:
-            channels = wav.getnchannels()
-            rate = wav.getframerate()
-            frames = wav.getnframes()
-            if channels not in (1, 2) or wav.getsampwidth() != 2 or not frames:
-                raise ValueError("Expected a nonempty mono or stereo 16-bit PCM WAV.")
-            if args.command != "spectrum":
-                data = pcm(wav.readframes(frames))
-                if len(data) != channels * frames:
-                    raise ValueError("Truncated WAV data.")
+        if args.command == "split":
+            split_wav(args.source, args.output)
+            return 0
+
+        info = probe(args.source)
+        channels = info.channels
+        rate = info.rate_hz
+        frames = info.frames
 
         if args.command == "denoise":
-            if not 0 <= args.profile_start < args.profile_end <= frames / rate or not 0 < args.db <= 30:
+            if not 0 <= args.profile_start < args.profile_end <= info.duration_s or not 0 < args.db <= 30:
                 raise ValueError("Choose a profile within the audio and attenuation above 0 and at most 30 dB.")
             start = round(args.profile_start * rate)
             end = round(args.profile_end * rate)
@@ -132,27 +132,25 @@ def main():
                 raise ValueError(f"Noise profile needs at least {SIZE / rate:.3f} seconds.")
             if args.output.exists():
                 raise ValueError("Output already exists.")
+            with wave.open(str(args.source), "rb") as wav:
+                data = pcm(wav.readframes(frames))
+                if len(data) != channels * frames:
+                    raise ValueError("Truncated WAV data.")
             cleaned = [reduce_noise(data[i::channels], start, end, args.db) for i in range(channels)]
             write_wav(args.output, rate, channels, array("h", (x for row in zip(*cleaned) for x in row)))
             return 0
 
-        if args.command == "split" and channels != 2:
-            raise ValueError("L/R split requires a stereo WAV.")
-        names = ("L", "R") if channels == 2 else ("mono",)
-        extension = ".wav" if args.command == "split" else ".png"
-        paths = [args.output / (name + extension) for name in names]
+        names = info.channel_names
+        paths = [args.output / f"{name}.png" for name in names]
         if any(path.exists() for path in paths):
             raise ValueError("An output file already exists.")
         args.output.mkdir(parents=True, exist_ok=True)
         for index, path in enumerate(paths):
-            if args.command == "split":
-                write_wav(path, rate, 1, data[index::channels])
-            else:
-                graph = f"pan=mono|c0=c{index},showspectrumpic=s=1024x512:win_func=hann:drange=85:legend={int(not args.no_legend)}"
-                subprocess.run([
-                    "ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-i", str(args.source.resolve()),
-                    "-lavfi", graph, "-frames:v", "1", "-update", "1", str(path.resolve()),
-                ], check=True)
+            graph = f"pan=mono|c0=c{index},showspectrumpic=s=1024x512:win_func=hann:drange=85:legend={int(not args.no_legend)}"
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-i", str(args.source.resolve()),
+                "-lavfi", graph, "-frames:v", "1", "-update", "1", str(path.resolve()),
+            ], check=True)
         return 0
     except (ValueError, OSError, EOFError, wave.Error, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
