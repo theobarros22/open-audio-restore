@@ -9,11 +9,12 @@ import shutil
 import tempfile
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 import wave
 import winsound
 
 from oar.audio_io import probe
+from oar.history import EditHistory, HistoryEntry
 from oar.profile import NoiseProfile, learn_profile
 from oar.project import Project, load_project, resolve_project_source, save_project
 from oar.render import (
@@ -34,14 +35,26 @@ from oar.spectral import (
 from oar.timeline import (
     AudioInfo,
     FrequencyBand,
+    Marker,
+    Region,
     SampleSpan,
     frame_to_seconds,
     seconds_to_frame,
 )
+from oar.waveform import (
+    WaveformCache,
+    WaveformCancelled,
+    WaveformView,
+    render_waveform_ppm,
+)
 
 ROOT = Path(__file__).resolve().parent
 WIDTH, HEIGHT = 512, 256
+OVERVIEW_HEIGHT = 44
 CACHE_MAX_BYTES = 64 * 1024 * 1024
+WAVE_CACHE_MAX_BYTES = 32 * 1024 * 1024
+MIN_VERTICAL_GAIN = 0.25
+MAX_VERTICAL_GAIN = 16.0
 
 
 def _operation_from_dict(data: dict) -> RenderOperation:
@@ -160,6 +173,42 @@ def selection_pixels(
     return (x0, x1)
 
 
+def zoom_to_selection(
+    view_span: SampleSpan,
+    selection_span: SampleSpan | None,
+    total_frames: int,
+    min_frames: int = 2048,
+) -> SampleSpan | None:
+    """Return a viewport SampleSpan zoomed to selection_span, or None if selection is empty."""
+    if selection_span is None or selection_span.frames <= 0 or total_frames <= 0:
+        return None
+    sel_start = max(0, min(total_frames, selection_span.start_frame))
+    sel_end = max(0, min(total_frames, selection_span.end_frame))
+    if sel_end <= sel_start:
+        return None
+    effective_min = min(total_frames, max(1, min_frames))
+    sel_width = sel_end - sel_start
+    if sel_width >= effective_min:
+        return SampleSpan(sel_start, sel_end)
+    center = (sel_start + sel_end) // 2
+    new_start = max(0, min(total_frames - effective_min, center - effective_min // 2))
+    return SampleSpan(new_start, new_start + effective_min)
+
+
+def center_span_on_frame(
+    view_span: SampleSpan,
+    total_frames: int,
+    target_frame: int,
+) -> SampleSpan:
+    """Center view_span on target_frame while preserving width and clamping to [0, total_frames]."""
+    if total_frames <= 0:
+        return SampleSpan(0, 0)
+    width_frames = min(view_span.frames if view_span.frames > 0 else total_frames, total_frames)
+    clamped_target = max(0, min(total_frames, target_frame))
+    new_start = max(0, min(total_frames - width_frames, clamped_target - width_frames // 2))
+    return SampleSpan(new_start, new_start + width_frames)
+
+
 class Studio:
     def __init__(self, window, workspace):
         self.window = window
@@ -176,24 +225,40 @@ class Studio:
         self.profiles: dict[str, NoiseProfile] = {}
         self.operations: list[RenderOperation] = []
         self.render_history: list[dict] = []
+        self.regions: list[Region] = []
+        self.markers: list[Marker] = []
+        self.history: EditHistory | None = None
+        self._region_seq = 0
         self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
+        self.wave_cache = WaveformCache(max_bytes=WAVE_CACHE_MAX_BYTES)
         self.stft_config = StftConfig()
         self._cache_lock = threading.Lock()
+        self._wave_cache_lock = threading.Lock()
+        self._source_version = 0
         self.render_seq = 0
+        self._overview_seq = 0
+        self._overview_cancel_event = threading.Event()
+        self._detail_cancel_event = threading.Event()
         self.last_views = []
+        self.last_wave_views: list[WaveformView] = []
+        self.overview_views: list[WaveformView] = []
+        self.overview_images: list[tk.PhotoImage] = []
+        self.overview_items: list[int] = []
+        self.vertical_gain = 1.0
         self.render_job_active = False
         self._cancel_event = threading.Event()
         self._job_seq = 0
         self._pending_close = False
         self.plots: list[tk.Canvas] = []
         self.plot_items: list[int] = []
+        self.plot_labels: list[ttk.Label] = []
         self.images: list[tk.PhotoImage] = []
         self.anchor_frame: int | None = None
         self._syncing_entries = False
         self._closed = False
 
         window.title("open-audio-restore")
-        window.minsize(640, 780)
+        window.minsize(680, 820)
         window.configure(bg="#101820")
         style = ttk.Style(window)
         style.theme_use("clam")
@@ -220,7 +285,7 @@ class Studio:
         frame.pack(fill="both", expand=True)
         ttk.Label(frame, text="open-audio-restore", style="Title.TLabel").pack(anchor="w")
         self.filename = tk.StringVar(value="Nenhum WAV aberto")
-        ttk.Label(frame, textvariable=self.filename, wraplength=590).pack(anchor="w", pady=(2, 6))
+        ttk.Label(frame, textvariable=self.filename, wraplength=620).pack(anchor="w", pady=(2, 6))
 
         file_actions = ttk.Frame(frame)
         file_actions.pack(fill="x")
@@ -232,11 +297,15 @@ class Studio:
             file_actions, text="Salvar projeto", command=self.save_project_dialog
         )
         self.save_button = ttk.Button(file_actions, text="Salvar WAV", command=self.export)
+        self.undo_button = ttk.Button(file_actions, text="Desfazer", command=self.undo)
+        self.redo_button = ttk.Button(file_actions, text="Refazer", command=self.redo)
         for button in (
             self.open_button,
             self.open_project_button,
             self.save_project_button,
             self.save_button,
+            self.undo_button,
+            self.redo_button,
         ):
             button.pack(side="left", padx=(0, 5))
 
@@ -255,12 +324,16 @@ class Studio:
         nav.pack(fill="x", pady=(6, 2))
         self.zoom_in_button = ttk.Button(nav, text="Zoom +", style="Nav.TButton", command=self.zoom_in)
         self.zoom_out_button = ttk.Button(nav, text="Zoom -", style="Nav.TButton", command=self.zoom_out)
+        self.zoom_sel_button = ttk.Button(
+            nav, text="Zoom seleção", style="Nav.TButton", command=self.zoom_selection
+        )
         self.reset_zoom_button = ttk.Button(nav, text="Ver tudo", style="Nav.TButton", command=self.reset_zoom)
         self.pan_left_button = ttk.Button(nav, text="◀", width=3, style="Nav.TButton", command=self.pan_left)
         self.pan_right_button = ttk.Button(nav, text="▶", width=3, style="Nav.TButton", command=self.pan_right)
         for button in (
             self.zoom_in_button,
             self.zoom_out_button,
+            self.zoom_sel_button,
             self.reset_zoom_button,
             self.pan_left_button,
             self.pan_right_button,
@@ -278,6 +351,47 @@ class Studio:
         self.palette_box.pack(side="right")
         ttk.Label(nav, text="Paleta").pack(side="right", padx=(8, 4))
         self.palette_box.bind("<<ComboboxSelected>>", self.on_palette_change)
+
+        layer_row = ttk.Frame(frame)
+        layer_row.pack(fill="x", pady=(2, 2))
+        ttk.Label(layer_row, text="Camada").pack(side="left", padx=(0, 4))
+        self.layer = tk.StringVar(value="Espectrograma")
+        self.layer_box = ttk.Combobox(
+            layer_row,
+            textvariable=self.layer,
+            values=("Espectrograma", "Waveform"),
+            state="readonly",
+            width=14,
+        )
+        self.layer_box.pack(side="left", padx=(0, 8))
+        self.layer_box.bind("<<ComboboxSelected>>", self.on_layer_change)
+
+        self.vzoom_in_button = ttk.Button(
+            layer_row, text="V+", width=4, style="Nav.TButton", command=self.vertical_zoom_in
+        )
+        self.vzoom_out_button = ttk.Button(
+            layer_row, text="V-", width=4, style="Nav.TButton", command=self.vertical_zoom_out
+        )
+        self.vzoom_reset_button = ttk.Button(
+            layer_row, text="V1x", width=4, style="Nav.TButton", command=self.vertical_zoom_reset
+        )
+        for button in (self.vzoom_in_button, self.vzoom_out_button, self.vzoom_reset_button):
+            button.pack(side="left", padx=(0, 4))
+
+        self.overview_frame = ttk.Frame(frame)
+        self.overview_frame.pack(fill="x", pady=(2, 2))
+        ttk.Label(self.overview_frame, text="Visão geral").pack(anchor="w")
+        self.overview_canvas = tk.Canvas(
+            self.overview_frame,
+            width=WIDTH,
+            height=OVERVIEW_HEIGHT,
+            highlightthickness=1,
+            highlightbackground="#2a3e4a",
+            bg="#101820",
+        )
+        self.overview_canvas.pack(anchor="w")
+        self.overview_canvas.bind("<ButtonPress-1>", self.on_overview_click)
+        self.overview_canvas.bind("<B1-Motion>", self.on_overview_click)
 
         self.plots_frame = ttk.Frame(frame)
         self.plots_frame.pack(fill="x", pady=(4, 2))
@@ -319,12 +433,72 @@ class Studio:
         self.mask_button = ttk.Button(mask_row, text="Aplicar máscara", command=self.apply_mask)
         self.mask_button.pack(side="left")
 
+        regions_top = ttk.Frame(frame)
+        regions_top.pack(fill="x", pady=(6, 0))
+        ttk.Label(regions_top, text="Regiões").pack(side="left", padx=(0, 4))
+        self.region_var = tk.StringVar(value="")
+        self.region_box = ttk.Combobox(
+            regions_top,
+            textvariable=self.region_var,
+            values=(),
+            state="readonly",
+            width=28,
+        )
+        self.region_box.pack(side="left", padx=(0, 6))
+        self.region_box.bind("<<ComboboxSelected>>", lambda *_: self.refresh_buttons())
+        self.create_region_button = ttk.Button(
+            regions_top, text="Criar região", style="Nav.TButton", command=self.create_region
+        )
+        self.select_region_button = ttk.Button(
+            regions_top, text="Selecionar", style="Nav.TButton", command=self.select_region
+        )
+        self.create_region_button.pack(side="left", padx=(0, 4))
+        self.select_region_button.pack(side="left", padx=(0, 4))
+
+        regions_actions = ttk.Frame(frame)
+        regions_actions.pack(fill="x", pady=(3, 0))
+        self.rename_region_button = ttk.Button(
+            regions_actions, text="Renomear", style="Nav.TButton", command=self.rename_region
+        )
+        self.delete_region_button = ttk.Button(
+            regions_actions, text="Excluir", style="Nav.TButton", command=self.delete_region
+        )
+        self.play_region_button = ttk.Button(
+            regions_actions, text="Ouvir região", style="Nav.TButton", command=self.play_region
+        )
+        self.export_region_button = ttk.Button(
+            regions_actions, text="Exportar região", style="Nav.TButton", command=self.export_region
+        )
+        for button in (
+            self.rename_region_button,
+            self.delete_region_button,
+            self.play_region_button,
+            self.export_region_button,
+        ):
+            button.pack(side="left", padx=(0, 4))
+
         self.status = tk.StringVar(value="Abra um WAV PCM de 16 bits.")
-        ttk.Label(frame, textvariable=self.status, wraplength=590).pack(anchor="w", pady=(6, 0))
+        ttk.Label(frame, textvariable=self.status, wraplength=620).pack(anchor="w", pady=(6, 0))
         self.start.trace_add("write", self.on_entries_change)
         self.end.trace_add("write", self.on_entries_change)
+        window.bind("<Control-z>", self._on_undo_shortcut)
+        window.bind("<Control-Z>", self._on_undo_shortcut)
+        window.bind("<Control-y>", self._on_redo_shortcut)
+        window.bind("<Control-Y>", self._on_redo_shortcut)
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_buttons()
+
+    def _on_undo_shortcut(self, event):
+        if event.widget is not None and event.widget.winfo_class() in ("TEntry", "Entry", "Text"):
+            return None
+        self.undo()
+        return "break"
+
+    def _on_redo_shortcut(self, event):
+        if event.widget is not None and event.widget.winfo_class() in ("TEntry", "Entry", "Text"):
+            return None
+        self.redo()
+        return "break"
 
     def refresh_buttons(self):
         idle = not self.render_job_active
@@ -340,6 +514,14 @@ class Studio:
             can_pan_left = self.view_span.start_frame > 0
             can_pan_right = self.view_span.end_frame < self.info.frames
 
+        is_waveform = self.layer.get() == "Waveform"
+        can_vzoom_in = loaded and is_waveform and self.vertical_gain < MAX_VERTICAL_GAIN - 1e-6
+        can_vzoom_out = loaded and is_waveform and self.vertical_gain > MIN_VERTICAL_GAIN + 1e-6
+        can_vzoom_reset = loaded and is_waveform and abs(self.vertical_gain - 1.0) > 1e-6
+        can_undo = idle and self.history is not None and self.history.can_undo
+        can_redo = idle and self.history is not None and self.history.can_redo
+        has_region = self._selected_region() is not None
+
         for button, enabled in (
             (self.open_button, idle),
             (self.open_project_button, idle),
@@ -348,6 +530,8 @@ class Studio:
                 idle and loaded and self.source is not None and self.fingerprint is not None,
             ),
             (self.save_button, idle and self.cleaned is not None),
+            (self.undo_button, can_undo),
+            (self.redo_button, can_redo),
             (self.before_button, self.source is not None),
             (self.after_button, self.cleaned is not None),
             (self.residual_button, self.residual is not None),
@@ -357,9 +541,19 @@ class Studio:
             (self.cancel_button, self.render_job_active),
             (self.zoom_in_button, can_zoom_in),
             (self.zoom_out_button, can_zoom_out),
+            (self.zoom_sel_button, loaded),
             (self.reset_zoom_button, can_zoom_out),
             (self.pan_left_button, can_pan_left),
             (self.pan_right_button, can_pan_right),
+            (self.vzoom_in_button, can_vzoom_in),
+            (self.vzoom_out_button, can_vzoom_out),
+            (self.vzoom_reset_button, can_vzoom_reset),
+            (self.create_region_button, idle and loaded and self.history is not None),
+            (self.select_region_button, loaded and has_region),
+            (self.rename_region_button, idle and loaded and has_region),
+            (self.delete_region_button, idle and loaded and has_region),
+            (self.play_region_button, idle and loaded and has_region),
+            (self.export_region_button, idle and loaded and has_region),
         ):
             button.state(["!disabled" if enabled else "disabled"])
 
@@ -367,6 +561,36 @@ class Studio:
         path = filedialog.askopenfilename(filetypes=[("WAV", "*.wav")])
         if path:
             self.open_wav(Path(path))
+
+    def _build_project_snapshot(self, *, include_selection: bool = False) -> Project:
+        assert self.info is not None and self.source is not None and self.fingerprint is not None
+        selections: tuple[SampleSpan, ...] = ()
+        if (
+            include_selection
+            and self.selection_span is not None
+            and self.selection_span.frames > 0
+            and self.selection_span.end_frame <= self.info.frames
+        ):
+            selections = (self.selection_span,)
+        return Project(
+            source_path=str(self.source),
+            source_fingerprint=self.fingerprint,
+            rate_hz=self.info.rate_hz,
+            channels=self.info.channels,
+            frames=self.info.frames,
+            selections=selections,
+            profiles=dict(self.profiles),
+            operations=tuple(op.to_dict() for op in self.operations),
+            renders=tuple(dict(item) for item in self.render_history),
+            markers=tuple(self.markers),
+            regions=tuple(self.regions),
+        )
+
+    def _cancel_view_renders(self):
+        self._overview_cancel_event.set()
+        self._detail_cancel_event.set()
+        self.render_seq += 1
+        self._overview_seq += 1
 
     def open_wav(self, path) -> bool:
         if self.render_job_active:
@@ -379,7 +603,8 @@ class Studio:
             messagebox.showerror("Abrir WAV", str(error))
             return False
         self.stop_playback()
-        self.render_seq += 1
+        self._source_version += 1
+        self._cancel_view_renders()
         self.info = info
         self.source = resolved
         self.fingerprint = fingerprint
@@ -392,32 +617,60 @@ class Studio:
         self.profiles = {}
         self.operations = []
         self.render_history = []
+        self.regions = []
+        self.markers = []
+        self._region_seq = 0
         self.anchor_frame = None
         self.last_views = []
+        self.last_wave_views = []
+        self.overview_views = []
+        self.overview_images = []
+        self.overview_items = []
+        self.overview_canvas.delete("all")
+        self.vertical_gain = 1.0
         with self._cache_lock:
             self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
+        with self._wave_cache_lock:
+            self.wave_cache = WaveformCache(max_bytes=WAVE_CACHE_MAX_BYTES)
+        self.history = EditHistory(self._build_project_snapshot(), description="Abrir WAV")
         self._set_entries("0", "")
         self.filename.set(f"{info.path.name}  ·  {info.rate_hz:,} Hz  ·  {info.duration_s:.2f} s")
         self._build_plots()
-        self.status.set("Renderizando espectrograma…")
+        self._refresh_regions_ui()
+        self.status.set(
+            "Renderizando espectrograma…"
+            if self.layer.get() == "Espectrograma"
+            else "Renderizando waveform…"
+        )
         self.refresh_buttons()
+        self.request_overview_render()
         self.request_render(check_source=False)
         return True
+
+    def _plot_label_text(self, channel_name: str) -> str:
+        if self.info is None:
+            return channel_name
+        if self.layer.get() == "Waveform":
+            return f"{channel_name}  ·  Forma de onda (min/max)"
+        return f"{channel_name}  ·  Frequência 0–{self.info.rate_hz / 2000:g} kHz"
 
     def _build_plots(self):
         for child in self.plots_frame.winfo_children():
             child.destroy()
         self.plots.clear()
         self.plot_items.clear()
+        self.plot_labels.clear()
         self.images.clear()
         if self.info is None:
             self.axis_text.set("")
             return
         for name in self.info.channel_names:
-            ttk.Label(
+            lbl = ttk.Label(
                 self.plots_frame,
-                text=f"{name}  ·  Frequência 0–{self.info.rate_hz / 2000:g} kHz",
-            ).pack(anchor="w")
+                text=self._plot_label_text(name),
+            )
+            lbl.pack(anchor="w")
+            self.plot_labels.append(lbl)
             canvas = tk.Canvas(
                 self.plots_frame,
                 width=WIDTH,
@@ -443,7 +696,8 @@ class Studio:
         start_s = frame_to_seconds(self.view_span.start_frame, self.info.rate_hz)
         end_s = frame_to_seconds(self.view_span.end_frame, self.info.rate_hz)
         zoom_factor = self.info.frames / self.view_span.frames if self.view_span.frames else 1.0
-        self.axis_text.set(f"{start_s:.3f} s  →  {end_s:.3f} s  ·  Zoom {zoom_factor:.1f}x")
+        extra = f"  ·  V {self.vertical_gain:.2g}x" if self.layer.get() == "Waveform" else ""
+        self.axis_text.set(f"{start_s:.3f} s  →  {end_s:.3f} s  ·  Zoom {zoom_factor:.1f}x{extra}")
 
     def _check_source_changed(self) -> bool:
         """Detect external WAV changes on disk and invalidate stale state."""
@@ -452,12 +706,17 @@ class Studio:
         try:
             current_fp = SourceFingerprint.from_path(self.source)
         except OSError as error:
-            self.render_seq += 1
+            self._source_version += 1
+            self._cancel_view_renders()
             with self._cache_lock:
                 self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
+            with self._wave_cache_lock:
+                self.wave_cache = WaveformCache(max_bytes=WAVE_CACHE_MAX_BYTES)
             self.cleaned = None
             self.residual = None
             self.last_views = []
+            self.last_wave_views = []
+            self.overview_views = []
             self.status.set(f"Arquivo original indisponível: {error}")
             self.refresh_buttons()
             return True
@@ -466,15 +725,26 @@ class Studio:
             return False
 
         self.stop_playback()
-        self.render_seq += 1
+        self._source_version += 1
+        self._cancel_view_renders()
         with self._cache_lock:
             self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
+        with self._wave_cache_lock:
+            self.wave_cache = WaveformCache(max_bytes=WAVE_CACHE_MAX_BYTES)
         self.cleaned = None
         self.residual = None
         self.profiles = {}
         self.operations = []
         self.render_history = []
+        self.regions = []
+        self.markers = []
+        self._region_seq = 0
         self.last_views = []
+        self.last_wave_views = []
+        self.overview_views = []
+        self.overview_images = []
+        self.overview_items = []
+        self.overview_canvas.delete("all")
 
         try:
             new_info = probe(self.source)
@@ -482,6 +752,8 @@ class Studio:
             self.fingerprint = None
             self.selection_span = None
             self.anchor_frame = None
+            self.history = None
+            self._refresh_regions_ui()
             self.status.set(f"Arquivo alterado no disco e inválido: {error}")
             self.refresh_buttons()
             return True
@@ -493,39 +765,228 @@ class Studio:
         self.view_span = SampleSpan(0, new_info.frames)
         self.selection_span = None
         self.anchor_frame = None
+        self.history = EditHistory(self._build_project_snapshot(), description="Recarregar WAV")
         self._set_entries("0", "")
         self.filename.set(f"{new_info.path.name}  ·  {new_info.rate_hz:,} Hz  ·  {new_info.duration_s:.2f} s")
         self._build_plots()
-        self.status.set("Arquivo alterado no disco. Espectrograma recarregado e seleção limpa.")
+        self._refresh_regions_ui()
+        self.status.set("Arquivo alterado no disco. Visualização recarregada e seleção limpa.")
         self.refresh_buttons()
+        self.request_overview_render()
         self.request_render(check_source=False)
         return True
+
+    def request_overview_render(self):
+        if self.info is None:
+            return
+        self._overview_cancel_event.set()
+        self._overview_cancel_event = threading.Event()
+        cancel_event = self._overview_cancel_event
+        self._overview_seq += 1
+        seq = self._overview_seq
+        src_ver = self._source_version
+        info = self.info
+        wave_cache = self.wave_cache
+        full_span = SampleSpan(0, info.frames)
+        strip_height = max(1, OVERVIEW_HEIGHT // max(1, info.channels))
+
+        def is_cancelled() -> bool:
+            return (
+                cancel_event.is_set()
+                or self._closed
+                or seq != self._overview_seq
+                or src_ver != self._source_version
+            )
+
+        def worker():
+            views: list[WaveformView] = []
+            ppms: list[bytes] = []
+            try:
+                for channel in range(info.channels):
+                    if is_cancelled():
+                        return
+                    with self._wave_cache_lock:
+                        if is_cancelled():
+                            return
+                        view = wave_cache.render_view(
+                            info.path,
+                            channel,
+                            full_span,
+                            WIDTH,
+                            info=info,
+                            is_cancelled=is_cancelled,
+                        )
+                    ppm = render_waveform_ppm(view, strip_height, vertical_gain=1.0)
+                    views.append(view)
+                    ppms.append(ppm)
+            except WaveformCancelled:
+                return
+            except (OSError, EOFError, ValueError, wave.Error) as error:
+                self._schedule(self._handle_overview_error, seq, src_ver, str(error))
+                return
+            if is_cancelled():
+                return
+            self._schedule(self._apply_overview, seq, src_ver, views, ppms, strip_height)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_overview(self, seq: int, src_ver: int, views, ppms, strip_height: int):
+        if (
+            self._closed
+            or seq != self._overview_seq
+            or src_ver != self._source_version
+            or self.info is None
+        ):
+            return
+        self.overview_views = views
+        self.overview_images = [tk.PhotoImage(data=ppm) for ppm in ppms]
+        self.overview_canvas.delete("overview_img")
+        self.overview_items = []
+        for idx, photo in enumerate(self.overview_images):
+            item_id = self.overview_canvas.create_image(
+                0,
+                idx * strip_height,
+                anchor="nw",
+                image=photo,
+                tags="overview_img",
+            )
+            self.overview_items.append(item_id)
+        self._refresh_overview_overlay()
+
+    def _handle_overview_error(self, seq: int, src_ver: int, message: str):
+        if self._closed or seq != self._overview_seq or src_ver != self._source_version:
+            return
+        self.status.set(f"Falha ao renderizar visão geral: {message}")
+
+    def _refresh_overview_overlay(self):
+        self.overview_canvas.delete("view_rect")
+        self.overview_canvas.delete("sel_rect")
+        if self.info is None or self.info.frames <= 0:
+            return
+        full_span = SampleSpan(0, self.info.frames)
+        sel_px = selection_pixels(self.selection_span, full_span, WIDTH)
+        if sel_px is not None:
+            sx0, sx1 = sel_px
+            self.overview_canvas.create_rectangle(
+                sx0,
+                0,
+                sx1,
+                OVERVIEW_HEIGHT,
+                outline="#a4ffe9",
+                width=1,
+                fill="#a4ffe9",
+                stipple="gray12",
+                tags="sel_rect",
+            )
+        view_px = selection_pixels(self.view_span, full_span, WIDTH)
+        if view_px is not None:
+            vx0, vx1 = view_px
+            self.overview_canvas.create_rectangle(
+                vx0,
+                1,
+                vx1,
+                OVERVIEW_HEIGHT - 1,
+                outline="#f4f9f9",
+                width=2,
+                fill="#8ce1cf",
+                stipple="gray25",
+                tags="view_rect",
+            )
+
+    def on_overview_click(self, event):
+        if self.info is None or self.view_span is None or self.info.frames <= 0:
+            return
+        full_span = SampleSpan(0, self.info.frames)
+        target_frame = pixel_to_frame(event.x, WIDTH, full_span)
+        new_span = center_span_on_frame(self.view_span, self.info.frames, target_frame)
+        self._apply_view_span(new_span)
 
     def request_render(self, check_source: bool = True):
         if self.info is None or self.view_span is None:
             return
         if check_source and self._check_source_changed():
             return
+        self._detail_cancel_event.set()
+        self._detail_cancel_event = threading.Event()
+        cancel_event = self._detail_cancel_event
         self.render_seq += 1
         seq = self.render_seq
+        src_ver = self._source_version
         info = self.info
         span = self.view_span
-        cache = self.cache
-        palette = self.palette.get()
-        config = self.stft_config
+        layer = self.layer.get()
         self._update_axis_label()
         self.refresh_selection()
         self.refresh_buttons()
 
-        def worker():
+        if layer == "Waveform":
+            wave_cache = self.wave_cache
+            vertical_gain = self.vertical_gain
+
+            def is_cancelled() -> bool:
+                return (
+                    cancel_event.is_set()
+                    or self._closed
+                    or seq != self.render_seq
+                    or src_ver != self._source_version
+                )
+
+            def wave_worker():
+                views: list[WaveformView] = []
+                ppms: list[bytes] = []
+                try:
+                    for channel in range(info.channels):
+                        if is_cancelled():
+                            return
+                        with self._wave_cache_lock:
+                            if is_cancelled():
+                                return
+                            view = wave_cache.render_view(
+                                info.path,
+                                channel,
+                                span,
+                                WIDTH,
+                                info=info,
+                                is_cancelled=is_cancelled,
+                            )
+                        ppm = render_waveform_ppm(view, HEIGHT, vertical_gain=vertical_gain)
+                        views.append(view)
+                        ppms.append(ppm)
+                except WaveformCancelled:
+                    return
+                except (OSError, EOFError, ValueError, wave.Error) as error:
+                    self._schedule(self._handle_render_error, seq, src_ver, str(error))
+                    return
+                if is_cancelled():
+                    return
+                self._schedule(self._apply_waveform_render, seq, src_ver, views, ppms, vertical_gain)
+
+            threading.Thread(target=wave_worker, daemon=True).start()
+            return
+
+        cache = self.cache
+        palette = self.palette.get()
+        config = self.stft_config
+
+        def spec_worker():
             views = []
             ppms = []
             try:
                 for channel in range(info.channels):
-                    if seq != self.render_seq or self._closed:
+                    if (
+                        cancel_event.is_set()
+                        or seq != self.render_seq
+                        or src_ver != self._source_version
+                        or self._closed
+                    ):
                         return
                     with self._cache_lock:
-                        if seq != self.render_seq or self._closed:
+                        if (
+                            cancel_event.is_set()
+                            or seq != self.render_seq
+                            or src_ver != self._source_version
+                            or self._closed
+                        ):
                             return
                         view = cache.render_view(
                             info.path,
@@ -540,13 +1001,18 @@ class Studio:
                     views.append(view)
                     ppms.append(ppm)
             except (OSError, EOFError, ValueError, wave.Error) as error:
-                self._schedule(self._handle_render_error, seq, str(error))
+                self._schedule(self._handle_render_error, seq, src_ver, str(error))
                 return
-            if seq != self.render_seq or self._closed:
+            if (
+                cancel_event.is_set()
+                or seq != self.render_seq
+                or src_ver != self._source_version
+                or self._closed
+            ):
                 return
-            self._schedule(self._apply_render, seq, views, ppms, palette)
+            self._schedule(self._apply_render, seq, src_ver, views, ppms, palette)
 
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=spec_worker, daemon=True).start()
 
     def _schedule(self, callback, *args):
         if self._closed:
@@ -556,8 +1022,14 @@ class Studio:
         except tk.TclError:
             pass
 
-    def _apply_render(self, seq, views, ppms, rendered_palette):
-        if self._closed or seq != self.render_seq or len(views) != len(self.plots):
+    def _apply_render(self, seq: int, src_ver: int, views, ppms, rendered_palette: str):
+        if (
+            self._closed
+            or seq != self.render_seq
+            or src_ver != self._source_version
+            or self.layer.get() != "Espectrograma"
+            or len(views) != len(self.plots)
+        ):
             return
         self.last_views = views
         current_palette = self.palette.get()
@@ -567,15 +1039,53 @@ class Studio:
         for canvas, item_id, photo in zip(self.plots, self.plot_items, self.images):
             canvas.itemconfigure(item_id, image=photo)
         self.refresh_selection()
-        if not self.render_job_active and self.status.get() == "Renderizando espectrograma…":
-            self.status.set("Arraste no espectrograma um trecho com apenas ruído.")
+        if not self.render_job_active and self.status.get() in (
+            "Renderizando espectrograma…",
+            "Renderizando waveform…",
+        ):
+            self.status.set("Arraste no gráfico um trecho com apenas ruído.")
 
-    def _handle_render_error(self, seq, message):
-        if self._closed or seq != self.render_seq:
+    def _apply_waveform_render(
+        self,
+        seq: int,
+        src_ver: int,
+        views: list[WaveformView],
+        ppms: list[bytes],
+        rendered_gain: float,
+    ):
+        if (
+            self._closed
+            or seq != self.render_seq
+            or src_ver != self._source_version
+            or self.layer.get() != "Waveform"
+            or len(views) != len(self.plots)
+        ):
             return
-        self.status.set(f"Falha ao renderizar espectrograma: {message}")
+        self.last_wave_views = views
+        if abs(self.vertical_gain - rendered_gain) > 1e-9:
+            ppms = [
+                render_waveform_ppm(view, HEIGHT, vertical_gain=self.vertical_gain)
+                for view in views
+            ]
+        self.images = [tk.PhotoImage(data=ppm) for ppm in ppms]
+        for canvas, item_id, photo in zip(self.plots, self.plot_items, self.images):
+            canvas.itemconfigure(item_id, image=photo)
+        self.refresh_selection()
+        self.refresh_buttons()
+        if not self.render_job_active and self.status.get() in (
+            "Renderizando espectrograma…",
+            "Renderizando waveform…",
+        ):
+            self.status.set("Arraste no gráfico um trecho com apenas ruído.")
+
+    def _handle_render_error(self, seq: int, src_ver: int, message: str):
+        if self._closed or seq != self.render_seq or src_ver != self._source_version:
+            return
+        self.status.set(f"Falha ao renderizar visualização: {message}")
 
     def on_palette_change(self, *_):
+        if self.layer.get() != "Espectrograma":
+            return
         if not self.last_views or len(self.last_views) != len(self.plots):
             return
         palette = self.palette.get()
@@ -583,6 +1093,79 @@ class Studio:
         for canvas, item_id, photo in zip(self.plots, self.plot_items, self.images):
             canvas.itemconfigure(item_id, image=photo)
         self.refresh_selection()
+
+    def on_layer_change(self, *_):
+        if self.info is None or self.view_span is None:
+            self.refresh_buttons()
+            return
+        for lbl, name in zip(self.plot_labels, self.info.channel_names):
+            lbl.configure(text=self._plot_label_text(name))
+        self._update_axis_label()
+        self.refresh_buttons()
+        layer = self.layer.get()
+        if layer == "Espectrograma":
+            if (
+                self.last_views
+                and len(self.last_views) == len(self.plots)
+                and self.last_views[0].span == self.view_span
+            ):
+                self._detail_cancel_event.set()
+                self.render_seq += 1
+                palette = self.palette.get()
+                self.images = [
+                    tk.PhotoImage(data=render_ppm(view, palette=palette))
+                    for view in self.last_views
+                ]
+                for canvas, item_id, photo in zip(self.plots, self.plot_items, self.images):
+                    canvas.itemconfigure(item_id, image=photo)
+                self.refresh_selection()
+            else:
+                self.request_render(check_source=False)
+        else:
+            if (
+                self.last_wave_views
+                and len(self.last_wave_views) == len(self.plots)
+                and self.last_wave_views[0].span == self.view_span
+            ):
+                self._detail_cancel_event.set()
+                self.render_seq += 1
+                self._redraw_waveform_from_views()
+            else:
+                self.request_render(check_source=False)
+
+    def _redraw_waveform_from_views(self):
+        if (
+            self.layer.get() != "Waveform"
+            or not self.last_wave_views
+            or len(self.last_wave_views) != len(self.plots)
+        ):
+            return
+        self.images = [
+            tk.PhotoImage(data=render_waveform_ppm(view, HEIGHT, vertical_gain=self.vertical_gain))
+            for view in self.last_wave_views
+        ]
+        for canvas, item_id, photo in zip(self.plots, self.plot_items, self.images):
+            canvas.itemconfigure(item_id, image=photo)
+        self.refresh_selection()
+
+    def _set_vertical_gain(self, gain: float):
+        clamped = max(MIN_VERTICAL_GAIN, min(MAX_VERTICAL_GAIN, gain))
+        if abs(clamped - self.vertical_gain) < 1e-9:
+            self.refresh_buttons()
+            return
+        self.vertical_gain = clamped
+        self._update_axis_label()
+        self._redraw_waveform_from_views()
+        self.refresh_buttons()
+
+    def vertical_zoom_in(self):
+        self._set_vertical_gain(self.vertical_gain * 1.5)
+
+    def vertical_zoom_out(self):
+        self._set_vertical_gain(self.vertical_gain / 1.5)
+
+    def vertical_zoom_reset(self):
+        self._set_vertical_gain(1.0)
 
     def _apply_view_span(self, new_span: SampleSpan):
         if self.info is None or self.view_span is None:
@@ -618,6 +1201,21 @@ class Studio:
             min_frames=min_view_frames(self.info.rate_hz, self.info.frames),
         )
         self._apply_view_span(new_span)
+
+    def zoom_selection(self):
+        if self.info is None or self.view_span is None:
+            return
+        min_f = min_view_frames(self.info.rate_hz, self.info.frames)
+        target = zoom_to_selection(
+            self.view_span,
+            self._valid_selection(),
+            self.info.frames,
+            min_frames=min_f,
+        )
+        if target is None:
+            self.status.set("Selecione um trecho antes de dar zoom na seleção.")
+            return
+        self._apply_view_span(target)
 
     def reset_zoom(self):
         if self.info is None:
@@ -723,6 +1321,325 @@ class Studio:
                     stipple="gray12",
                     tags="interval",
                 )
+        self._refresh_overview_overlay()
+
+    def _restore_from_project(self, project: Project):
+        self.stop_playback()
+        self.profiles = dict(project.profiles)
+        self.operations = [_operation_from_dict(item) for item in project.operations]
+        self.regions = list(project.regions)
+        self.markers = list(project.markers)
+        self.render_history = [dict(item) for item in project.renders]
+        self.cleaned = None
+        self.residual = None
+        self._refresh_regions_ui()
+        self.refresh_buttons()
+
+    def undo(self):
+        if self.render_job_active or self.history is None or not self.history.can_undo:
+            return
+        entry = self.history.undo()
+        self._restore_from_project(entry.project)
+        self.status.set(f"Desfeito (rev. {entry.revision_id}: {entry.description}).")
+
+    def redo(self):
+        if self.render_job_active or self.history is None or not self.history.can_redo:
+            return
+        entry = self.history.redo()
+        self._restore_from_project(entry.project)
+        self.status.set(f"Refeito (rev. {entry.revision_id}: {entry.description}).")
+
+    def _format_region_entry(self, region: Region) -> str:
+        if self.info is None:
+            return region.label or region.id
+        start_s = frame_to_seconds(region.start_frame, self.info.rate_hz)
+        end_s = frame_to_seconds(region.end_frame, self.info.rate_hz)
+        return f"{region.label or region.id} [{start_s:.2f}s–{end_s:.2f}s]"
+
+    def _refresh_regions_ui(self, selected_id: str | None = None):
+        prev_region = self._selected_region()
+        target_id = selected_id if selected_id is not None else (prev_region.id if prev_region is not None else None)
+        values = tuple(self._format_region_entry(region) for region in self.regions)
+        self.region_box["values"] = values
+        if not self.regions:
+            self.region_var.set("")
+            return
+        chosen_idx = 0
+        if target_id is not None:
+            for idx, region in enumerate(self.regions):
+                if region.id == target_id:
+                    chosen_idx = idx
+                    break
+        self.region_box.current(chosen_idx)
+
+    def _selected_region(self) -> Region | None:
+        if not self.regions:
+            return None
+        try:
+            idx = self.region_box.current()
+        except tk.TclError:
+            return None
+        if 0 <= idx < len(self.regions):
+            return self.regions[idx]
+        return None
+
+    def _next_region_id(self) -> tuple[str, int]:
+        existing = {region.id for region in self.regions}
+        seq = max(self._region_seq + 1, len(self.regions) + 1)
+        while f"reg-{seq}" in existing:
+            seq += 1
+        self._region_seq = seq
+        return f"reg-{seq}", seq
+
+    def create_region(self):
+        if self.render_job_active or self.info is None or self.history is None:
+            return
+        if self._check_source_changed():
+            return
+        selection = self._valid_selection()
+        if selection is None:
+            self.status.set("Selecione um trecho antes de criar uma região.")
+            return
+        reg_id, seq = self._next_region_id()
+        region = Region(
+            id=reg_id,
+            start_frame=selection.start_frame,
+            end_frame=selection.end_frame,
+            label=f"Região {seq}",
+        )
+        updated = self.history.current_project.with_region_added(region)
+        self.history.commit(updated, f"Criar região {region.id}")
+        self.regions = list(updated.regions)
+        self._refresh_regions_ui(selected_id=region.id)
+        self.status.set(f"Região criada: {region.label or region.id}")
+        self.refresh_buttons()
+
+    def select_region(self):
+        if self.info is None:
+            return
+        region = self._selected_region()
+        if region is None:
+            return
+        self.selection_span = region.span
+        start_s = frame_to_seconds(region.start_frame, self.info.rate_hz)
+        end_s = frame_to_seconds(region.end_frame, self.info.rate_hz)
+        self._set_entries(f"{start_s:.6f}", f"{end_s:.6f}")
+        self.refresh_selection()
+        self.status.set(f"Região selecionada: {region.label or region.id}")
+
+    def rename_region(self):
+        if self.render_job_active or self.info is None or self.history is None:
+            return
+        region = self._selected_region()
+        if region is None:
+            return
+        new_label = simpledialog.askstring(
+            "Renomear região",
+            "Novo nome da região:",
+            initialvalue=region.label,
+            parent=self.window,
+        )
+        if new_label is None:
+            return
+        cleaned_label = new_label.strip()
+        updated = self.history.current_project.with_region_renamed(region.id, cleaned_label)
+        self.history.commit(updated, f"Renomear região {region.id}")
+        self.regions = list(updated.regions)
+        self._refresh_regions_ui(selected_id=region.id)
+        self.status.set(f"Região renomeada: {cleaned_label or region.id}")
+        self.refresh_buttons()
+
+    def delete_region(self):
+        if self.render_job_active or self.info is None or self.history is None:
+            return
+        region = self._selected_region()
+        if region is None:
+            return
+        updated = self.history.current_project.with_region_deleted(region.id)
+        self.history.commit(updated, f"Excluir região {region.id}")
+        self.regions = list(updated.regions)
+        self._refresh_regions_ui()
+        self.status.set(f"Região excluída: {region.label or region.id}")
+        self.refresh_buttons()
+
+    def play_region(self):
+        if (
+            self.render_job_active
+            or self.info is None
+            or self.source is None
+            or self.fingerprint is None
+            or self.history is None
+        ):
+            return
+        if self._check_source_changed():
+            return
+        region = self._selected_region()
+        if region is None:
+            return
+        self._start_region_render_job(region=region, destination=None)
+
+    def export_region(self):
+        if (
+            self.render_job_active
+            or self.info is None
+            or self.source is None
+            or self.fingerprint is None
+            or self.history is None
+        ):
+            return
+        if self._check_source_changed():
+            return
+        region = self._selected_region()
+        if region is None:
+            return
+        raw_slug = region.label or region.id
+        safe_slug = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in raw_slug).strip("_") or region.id
+        name = filedialog.asksaveasfilename(
+            defaultextension=".wav",
+            filetypes=[("WAV", "*.wav")],
+            initialfile=f"{self.source.stem}-{safe_slug}.wav",
+        )
+        if not name:
+            return
+        destination = Path(name)
+        try:
+            if os.path.lexists(destination):
+                raise ValueError("Arquivo de destino já existe. Escolha um novo caminho.")
+            if destination.exists() and os.path.samefile(destination, self.source):
+                raise ValueError("Escolha um caminho diferente do WAV original.")
+        except (OSError, ValueError) as error:
+            messagebox.showerror("Exportar região", str(error))
+            return
+        self._start_region_render_job(region=region, destination=destination)
+
+    def _start_region_render_job(self, *, region: Region, destination: Path | None):
+        if (
+            self.info is None
+            or self.source is None
+            or self.fingerprint is None
+            or self.history is None
+        ):
+            return
+        self.stop_playback()
+        self.render_job_active = True
+        self._cancel_event = threading.Event()
+        cancel_event = self._cancel_event
+        self._job_seq += 1
+        job_seq = self._job_seq
+        pinned_revision = self.history.revision_id
+        pinned_source_version = self._source_version
+
+        source = self.source
+        fingerprint = self.fingerprint
+        config = self.stft_config
+        operations = tuple(self.operations)
+        profiles_map = dict(self.profiles)
+        is_export = destination is not None
+        label = (
+            f"Exportando região {region.label or region.id}…"
+            if is_export
+            else f"Renderizando região {region.label or region.id}…"
+        )
+        job_dir: Path | None = None
+        if destination is None:
+            job_dir = Path(tempfile.mkdtemp(dir=self.workspace))
+            out_path = job_dir / "regiao.wav"
+        else:
+            out_path = destination
+
+        self.status.set(label)
+        self.refresh_buttons()
+
+        def worker():
+            last_pct = -1
+
+            def on_event(event: dict):
+                nonlocal last_pct
+                if cancel_event.is_set() or self._closed:
+                    return
+                pct = int(round(float(event.get("progress", 0.0)) * 100))
+                if pct != last_pct:
+                    last_pct = pct
+                    self._schedule(self._on_render_progress, job_seq, label, pct, ())
+
+            try:
+                request = RenderRequest(
+                    source=source,
+                    span=region.span,
+                    operations=operations,
+                    outputs=("treated",),
+                    output_paths={"treated": out_path},
+                    profiles=profiles_map,
+                    config=config,
+                    expected_fingerprint=fingerprint,
+                )
+                result = render(
+                    request,
+                    on_event=on_event,
+                    is_cancelled=cancel_event.is_set,
+                )
+                if cancel_event.is_set():
+                    raise RenderCancelled("Render cancelled.")
+            except RenderCancelled:
+                if job_dir is not None:
+                    shutil.rmtree(job_dir, ignore_errors=True)
+                self._schedule(self._on_render_cancelled, job_seq)
+                return
+            except Exception as error:
+                if job_dir is not None:
+                    shutil.rmtree(job_dir, ignore_errors=True)
+                self._schedule(self._on_render_error, job_seq, str(error))
+                return
+
+            self._schedule(
+                self._on_region_render_success,
+                job_seq,
+                pinned_revision,
+                pinned_source_version,
+                job_dir,
+                out_path,
+                region,
+                is_export,
+                result,
+            )
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_region_render_success(
+        self,
+        job_seq: int,
+        pinned_revision: int,
+        pinned_source_version: int,
+        job_dir: Path | None,
+        out_path: Path,
+        region: Region,
+        is_export: bool,
+        result,
+    ):
+        if self._closed or job_seq != self._job_seq:
+            if job_dir is not None:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            return
+        if (
+            pinned_source_version != self._source_version
+            or self.history is None
+            or not self.history.is_current_revision(pinned_revision)
+        ):
+            if job_dir is not None:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            self._finish_render_job()
+            return
+        if self._cancel_event.is_set():
+            if job_dir is not None:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            self._on_render_cancelled(job_seq)
+            return
+        if is_export:
+            self.status.set(f"Região exportada: {out_path.name}")
+        else:
+            self.play(out_path)
+            self.status.set(f"Reproduzindo região: {region.label or region.id}")
+        self._finish_render_job()
 
     def _next_profile_id(self) -> str:
         idx = len(self.profiles) + 1
@@ -791,6 +1708,7 @@ class Studio:
             label="Reduzindo ruído…",
             build_step=build_step,
             done_message="Tratamento concluído. Compare antes, depois e resíduo.",
+            history_description=f"Reduzir ruído ({limit_db:g} dB)",
         )
 
     def apply_mask(self):
@@ -825,10 +1743,23 @@ class Studio:
             label="Aplicando máscara espectral…",
             build_step=build_step,
             done_message="Máscara aplicada. Compare antes, depois e resíduo.",
+            history_description=f"Máscara {low_hz:g}–{high_hz:g} Hz ({gain_db:+g} dB)",
         )
 
-    def _start_render_job(self, *, label: str, build_step, done_message: str):
-        if self.info is None or self.source is None or self.fingerprint is None:
+    def _start_render_job(
+        self,
+        *,
+        label: str,
+        build_step,
+        done_message: str,
+        history_description: str,
+    ):
+        if (
+            self.info is None
+            or self.source is None
+            or self.fingerprint is None
+            or self.history is None
+        ):
             return
         self.stop_playback()
         self.render_job_active = True
@@ -836,6 +1767,8 @@ class Studio:
         cancel_event = self._cancel_event
         self._job_seq += 1
         job_seq = self._job_seq
+        pinned_revision = self.history.revision_id
+        pinned_source_version = self._source_version
 
         source = self.source
         fingerprint = self.fingerprint
@@ -906,6 +1839,8 @@ class Studio:
             self._schedule(
                 self._on_render_success,
                 job_seq,
+                pinned_revision,
+                pinned_source_version,
                 job_dir,
                 treated_path,
                 residual_path,
@@ -914,6 +1849,7 @@ class Studio:
                 result,
                 profile_warnings,
                 done_message,
+                history_description,
             )
 
         threading.Thread(target=worker, daemon=True).start()
@@ -957,6 +1893,8 @@ class Studio:
     def _on_render_success(
         self,
         job_seq: int,
+        pinned_revision: int,
+        pinned_source_version: int,
         job_dir: Path,
         treated_path: Path,
         residual_path: Path,
@@ -965,9 +1903,18 @@ class Studio:
         result,
         profile_warnings: tuple[str, ...],
         done_message: str,
+        history_description: str,
     ):
         if self._closed or job_seq != self._job_seq:
             shutil.rmtree(job_dir, ignore_errors=True)
+            return
+        if (
+            pinned_source_version != self._source_version
+            or self.history is None
+            or not self.history.is_current_revision(pinned_revision)
+        ):
+            shutil.rmtree(job_dir, ignore_errors=True)
+            self._finish_render_job()
             return
         if self._cancel_event.is_set():
             shutil.rmtree(job_dir, ignore_errors=True)
@@ -987,6 +1934,7 @@ class Studio:
                 "warnings": list(result.warnings),
             }
         )
+        self.history.commit(self._build_project_snapshot(), history_description)
         self.cleaned = treated_path
         self.residual = residual_path
         all_warnings = (*profile_warnings, *result.warnings)
@@ -1019,23 +1967,8 @@ class Studio:
         )
         if not name:
             return
-        selections = (
-            (self.selection_span,)
-            if self.selection_span is not None and self.selection_span.frames > 0
-            else ()
-        )
         try:
-            project = Project(
-                source_path=str(self.source),
-                source_fingerprint=self.fingerprint,
-                rate_hz=self.info.rate_hz,
-                channels=self.info.channels,
-                frames=self.info.frames,
-                selections=selections,
-                profiles=dict(self.profiles),
-                operations=tuple(op.to_dict() for op in self.operations),
-                renders=tuple(self.render_history),
-            )
+            project = self._build_project_snapshot(include_selection=True)
             saved = save_project(Path(name), project)
             self.status.set(f"Projeto salvo: {saved.name}")
         except (OSError, ValueError) as error:
@@ -1075,6 +2008,14 @@ class Studio:
         self.profiles = dict(project.profiles)
         self.operations = restored_ops
         self.render_history = [dict(item) for item in project.renders]
+        self.regions = list(project.regions)
+        self.markers = list(project.markers)
+        self._region_seq = len(self.regions)
+        self.history = EditHistory(
+            self._build_project_snapshot(),
+            description=f"Abrir projeto {project_path.name}",
+        )
+        self._refresh_regions_ui()
         if project.selections:
             last_sel = project.selections[-1]
             if 0 <= last_sel.start_frame < last_sel.end_frame <= self.info.frames:
@@ -1125,7 +2066,8 @@ class Studio:
             self.status.set("Cancelando…")
             return
         self._closed = True
-        self.render_seq += 1
+        self._source_version += 1
+        self._cancel_view_renders()
         self.stop_playback()
         self.window.destroy()
 

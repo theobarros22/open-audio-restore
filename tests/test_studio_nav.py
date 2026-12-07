@@ -74,6 +74,76 @@ class TestStudioNavigationMath(unittest.TestCase):
         with self.assertRaises(ValueError):
             studio.zoom_span(full, total, factor=0.0)
 
+    def test_zoom_to_selection_valid_narrow_and_empty(self) -> None:
+        total = 48000 * 10
+        full = SampleSpan(0, total)
+        min_f = studio.min_view_frames(48000, total)  # 4800
+
+        # Empty or None selection returns None (caller leaves view_span intact)
+        self.assertIsNone(studio.zoom_to_selection(full, None, total, min_frames=min_f))
+        self.assertIsNone(
+            studio.zoom_to_selection(full, SampleSpan(1000, 1000), total, min_frames=min_f)
+        )
+        self.assertIsNone(studio.zoom_to_selection(SampleSpan(0, 0), SampleSpan(0, 100), 0))
+
+        # Selection wider than min_frames zooms directly to selection bounds
+        wide_sel = SampleSpan(48000 * 2, 48000 * 5)
+        self.assertEqual(
+            studio.zoom_to_selection(full, wide_sel, total, min_frames=min_f),
+            wide_sel,
+        )
+
+        # Selection narrower than min_frames expands around selection center to min_frames
+        narrow_sel = SampleSpan(100000, 100500)
+        zoomed_narrow = studio.zoom_to_selection(full, narrow_sel, total, min_frames=min_f)
+        self.assertIsNotNone(zoomed_narrow)
+        self.assertEqual(zoomed_narrow.frames, min_f)
+        self.assertLessEqual(zoomed_narrow.start_frame, narrow_sel.start_frame)
+        self.assertGreaterEqual(zoomed_narrow.end_frame, narrow_sel.end_frame)
+
+        # Narrow selection near start clamps cleanly to [0, min_frames]
+        near_start = SampleSpan(10, 100)
+        self.assertEqual(
+            studio.zoom_to_selection(full, near_start, total, min_frames=min_f),
+            SampleSpan(0, min_f),
+        )
+
+        # Narrow selection near end clamps cleanly to [total - min_frames, total]
+        near_end = SampleSpan(total - 100, total - 10)
+        self.assertEqual(
+            studio.zoom_to_selection(full, near_end, total, min_frames=min_f),
+            SampleSpan(total - min_f, total),
+        )
+
+    def test_center_span_on_frame_preserves_width_and_clamps(self) -> None:
+        total = 48000 * 20
+        view = SampleSpan(0, 48000 * 4)  # width = 192000
+
+        # Middle click centers view around target while preserving width
+        centered = studio.center_span_on_frame(view, total, 48000 * 10)
+        self.assertEqual(centered.frames, view.frames)
+        self.assertEqual(centered.start_frame, 48000 * 8)
+        self.assertEqual(centered.end_frame, 48000 * 12)
+
+        # Click near start clamps to 0 while preserving width
+        at_start = studio.center_span_on_frame(view, total, 1000)
+        self.assertEqual(at_start, SampleSpan(0, view.frames))
+
+        # Click near end clamps to total while preserving width
+        at_end = studio.center_span_on_frame(view, total, total - 500)
+        self.assertEqual(at_end, SampleSpan(total - view.frames, total))
+
+        # Out-of-bounds target clamps cleanly
+        self.assertEqual(studio.center_span_on_frame(view, total, -5000), SampleSpan(0, view.frames))
+        self.assertEqual(
+            studio.center_span_on_frame(view, total, total + 5000),
+            SampleSpan(total - view.frames, total),
+        )
+
+        # Full-view span remains unchanged
+        full = SampleSpan(0, total)
+        self.assertEqual(studio.center_span_on_frame(full, total, 48000 * 5), full)
+
 
 if __name__ == "__main__":
     unittest.main()

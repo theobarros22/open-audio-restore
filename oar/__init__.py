@@ -6,6 +6,10 @@ from oar.audio_io import (
     read_blocks,
     split_wav,
 )
+from oar.history import (
+    EditHistory,
+    HistoryEntry,
+)
 from oar.profile import (
     NoiseProfile,
     learn_profile,
@@ -39,20 +43,34 @@ from oar.spectral import (
 from oar.timeline import (
     AudioInfo,
     FrequencyBand,
+    Marker,
+    Region,
     SampleSpan,
     frame_to_seconds,
     seconds_to_frame,
+)
+from oar.waveform import (
+    WaveformCache,
+    WaveformCancelled,
+    WaveformTile,
+    WaveformView,
+    compute_minmax_columns,
+    render_waveform_ppm,
 )
 
 __all__ = [
     "AudioBlock",
     "AudioInfo",
     "DEFAULT_BLOCK_FRAMES",
+    "EditHistory",
     "FrequencyBand",
+    "HistoryEntry",
+    "Marker",
     "NoiseProfile",
     "PALETTES",
     "ProfileDenoiseOp",
     "Project",
+    "Region",
     "RenderCancelled",
     "RenderRequest",
     "RenderResult",
@@ -63,8 +81,13 @@ __all__ = [
     "SpectrogramTile",
     "SpectrogramView",
     "StftConfig",
+    "WaveformCache",
+    "WaveformCancelled",
+    "WaveformTile",
+    "WaveformView",
     "analyze_tile",
     "choose_level",
+    "compute_minmax_columns",
     "frame_to_seconds",
     "learn_profile",
     "load_project",
@@ -72,6 +95,7 @@ __all__ = [
     "read_blocks",
     "render",
     "render_ppm",
+    "render_waveform_ppm",
     "resolve_project_source",
     "save_project",
     "seconds_to_frame",

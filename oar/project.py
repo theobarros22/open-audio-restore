@@ -1,7 +1,7 @@
 """Versioned project persistence and source WAV verification for open-audio-restore."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import tempfile
 from oar.audio_io import probe
 from oar.profile import NoiseProfile
 from oar.spectral import SourceFingerprint
-from oar.timeline import SampleSpan
+from oar.timeline import Marker, Region, SampleSpan
 
 PROJECT_SCHEMA_VERSION = 1
 _FORBIDDEN_EXPORT_KEYS = frozenset(
@@ -60,6 +60,8 @@ class Project:
     profiles: dict[str, NoiseProfile] = field(default_factory=dict)
     operations: tuple[dict, ...] = ()
     renders: tuple[dict, ...] = ()
+    markers: tuple[Marker, ...] = ()
+    regions: tuple[Region, ...] = ()
 
     def __post_init__(self) -> None:
         version = _validate_int(self.schema_version, "schema_version")
@@ -92,8 +94,104 @@ class Project:
             not isinstance(item, dict) for item in self.renders
         ):
             raise ValueError("renders must be a tuple of dictionaries.")
+        if not isinstance(self.markers, tuple) or any(
+            not isinstance(item, Marker) for item in self.markers
+        ):
+            raise ValueError("markers must be a tuple of Marker objects.")
+        if not isinstance(self.regions, tuple) or any(
+            not isinstance(item, Region) for item in self.regions
+        ):
+            raise ValueError("regions must be a tuple of Region objects.")
+
+        seen_marker_ids: set[str] = set()
+        for marker in self.markers:
+            if marker.id in seen_marker_ids:
+                raise ValueError(f"Duplicate marker id: {marker.id!r}.")
+            seen_marker_ids.add(marker.id)
+
+        seen_region_ids: set[str] = set()
+        for region in self.regions:
+            if region.id in seen_region_ids:
+                raise ValueError(f"Duplicate region id: {region.id!r}.")
+            seen_region_ids.add(region.id)
+
+        if self.frames > 0:
+            total_channels = self.channels if self.channels > 0 else None
+            for marker in self.markers:
+                marker.validate_for(self.frames)
+            for region in self.regions:
+                region.validate_for(self.frames, total_channels=total_channels)
+
         _assert_no_forbidden_export_keys(self.operations)
         _assert_no_forbidden_export_keys(self.renders)
+
+    def with_region_added(self, region: Region) -> Project:
+        """Return a new Project with the given Region appended."""
+        if not isinstance(region, Region):
+            raise ValueError("region must be a Region.")
+        return replace(
+            self,
+            profiles=dict(self.profiles),
+            regions=self.regions + (region,),
+        )
+
+    def with_region_renamed(self, region_id: str, new_label: str) -> Project:
+        """Return a new Project with the target Region's label updated."""
+        if not isinstance(region_id, str) or not region_id.strip():
+            raise ValueError("region_id must be a non-empty string.")
+        if not isinstance(new_label, str):
+            raise ValueError("new_label must be a string.")
+        found = False
+        updated: list[Region] = []
+        for region in self.regions:
+            if region.id == region_id:
+                found = True
+                updated.append(replace(region, label=new_label))
+            else:
+                updated.append(region)
+        if not found:
+            raise ValueError(f"Unknown region id: {region_id!r}.")
+        return replace(
+            self,
+            profiles=dict(self.profiles),
+            regions=tuple(updated),
+        )
+
+    def with_region_deleted(self, region_id: str) -> Project:
+        """Return a new Project with the target Region removed."""
+        if not isinstance(region_id, str) or not region_id.strip():
+            raise ValueError("region_id must be a non-empty string.")
+        remaining = tuple(region for region in self.regions if region.id != region_id)
+        if len(remaining) == len(self.regions):
+            raise ValueError(f"Unknown region id: {region_id!r}.")
+        return replace(
+            self,
+            profiles=dict(self.profiles),
+            regions=remaining,
+        )
+
+    def with_marker_added(self, marker: Marker) -> Project:
+        """Return a new Project with the given Marker appended."""
+        if not isinstance(marker, Marker):
+            raise ValueError("marker must be a Marker.")
+        return replace(
+            self,
+            profiles=dict(self.profiles),
+            markers=self.markers + (marker,),
+        )
+
+    def with_marker_deleted(self, marker_id: str) -> Project:
+        """Return a new Project with the target Marker removed."""
+        if not isinstance(marker_id, str) or not marker_id.strip():
+            raise ValueError("marker_id must be a non-empty string.")
+        remaining = tuple(marker for marker in self.markers if marker.id != marker_id)
+        if len(remaining) == len(self.markers):
+            raise ValueError(f"Unknown marker id: {marker_id!r}.")
+        return replace(
+            self,
+            profiles=dict(self.profiles),
+            markers=remaining,
+        )
 
     def to_dict(self) -> dict:
         """Serialize the project to a JSON-compatible dictionary without export paths."""
@@ -123,6 +221,8 @@ class Project:
             },
             "operations": list(self.operations),
             "renders": list(self.renders),
+            "markers": [marker.to_dict() for marker in self.markers],
+            "regions": [region.to_dict() for region in self.regions],
         }
 
     @classmethod
@@ -200,6 +300,16 @@ class Project:
         ):
             raise ValueError("renders must be a list of dictionaries.")
 
+        raw_markers = data.get("markers", ())
+        if not isinstance(raw_markers, (list, tuple)):
+            raise ValueError("markers must be a list.")
+        markers = tuple(Marker.from_dict(item) for item in raw_markers)
+
+        raw_regions = data.get("regions", ())
+        if not isinstance(raw_regions, (list, tuple)):
+            raise ValueError("regions must be a list.")
+        regions = tuple(Region.from_dict(item) for item in raw_regions)
+
         return cls(
             schema_version=schema_version,
             source_path=source_path,
@@ -211,6 +321,8 @@ class Project:
             profiles=profiles,
             operations=tuple(raw_operations),
             renders=tuple(raw_renders),
+            markers=markers,
+            regions=regions,
         )
 
 
