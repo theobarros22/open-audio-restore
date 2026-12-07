@@ -4,6 +4,8 @@
 
 Each guide covers current features, the planned restoration workflow and research directions.
 
+[Plano de engenharia](docs/superpowers/plans/2026-12-07-open-audio-restore.md) · [Prompt de execução para os agentes](docs/superpowers/plans/2026-12-07-open-audio-restore-handoff.md)
+
 Execute na raiz do repositório. Use o Python existente e, para os PNGs, o FFmpeg já presente no PATH.
 
 ```powershell
