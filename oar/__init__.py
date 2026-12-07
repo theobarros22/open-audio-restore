@@ -10,6 +10,17 @@ from oar.history import (
     EditHistory,
     HistoryEntry,
 )
+from oar.jobs import (
+    JobController,
+    JobState,
+    JobStatus,
+)
+from oar.models import (
+    ModelManifest,
+    describe_model,
+    onnxruntime_available,
+    verify_model_artifact,
+)
 from oar.profile import (
     NoiseProfile,
     learn_profile,
@@ -65,6 +76,13 @@ __all__ = [
     "EditHistory",
     "FrequencyBand",
     "HistoryEntry",
+    "JobController",
+    "JobState",
+    "JobStatus",
+    "ModelManifest",
+    "describe_model",
+    "onnxruntime_available",
+    "verify_model_artifact",
     "Marker",
     "NoiseProfile",
     "PALETTES",
