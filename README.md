@@ -1,5 +1,9 @@
 # open-audio-restore
 
+**Capabilities / Capacidades / 功能说明** · [English](docs/capabilities.en.md) · [Português](docs/capabilities.pt-BR.md) · [简体中文](docs/capabilities.zh-CN.md)
+
+Each guide covers current features, the planned restoration workflow and research directions.
+
 Execute na raiz do repositório. Use o Python existente e, para os PNGs, o FFmpeg já presente no PATH.
 
 ```powershell
