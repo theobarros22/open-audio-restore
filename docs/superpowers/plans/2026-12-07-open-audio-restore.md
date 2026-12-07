@@ -10,6 +10,8 @@
 
 **Projeto.** [Repositório](https://github.com/theobarros22/open-audio-restore) · J:/PROJETOS/open-audio-restore · base verificada na main: 01110acf27b343bd622e46d69bf8e0323db33b5b.
 
+> **Continuação em andamento:** o split por blocos e o zoom inicial já foram encontrados na branch de trabalho. Antes de retomar, leia a [seção 6](#6-complemento-wavepad--linha-do-tempo-regiões-e-histórico) e o [handoff revisado](2026-12-07-open-audio-restore-handoff.md).
+
 ## 1. Ponto de partida e fronteiras do produto
 
 A CLI já tem spectrum, split e denoise. O Studio abre WAV PCM de 16 bits, exibe PNGs por canal, seleciona perfil e ouve antes/depois como arquivos inteiros. O filtro atual usa FFT de 2.048, Hann, salto de 512, suavização da máscara e reconstrução com sobreposição. A redução atual carrega os WAVs em memória. As operações aceitam mono e estéreo e a divisão L/R preserva as amostras. A suíte test_audio.py passou na revisão de base durante a elaboração deste plano, incluindo rejeição de entradas inválidas.
@@ -196,3 +198,36 @@ Arquivos: oar/backends/stems.py, oar/jobs.py, studio.py, benchmarks/stems_eval.p
 Começar pelo P0 e depois abrir uma mudança pequena para o P1. Use o checkout em J, leia audio.py, studio.py e test_audio.py. Execute rtk proxy python test_audio.py. Guarde logs e mídia em test-output/ ou na bancada local autorizada. Na primeira entrega, trocar apenas a leitura monolítica do split por blocos com saída PCM16 bit-exata e comprovar com os testes novos e existentes. A segunda entrega usa o mesmo leitor para os primeiros blocos interativos do espectrograma. Preserve os comandos atuais e faça cada commit corresponder a uma tarefa verificável.
 
 Referências de implementação: [FFT do NumPy](https://numpy.org/doc/stable/reference/routines.fft.html) · [Providers do ONNX Runtime](https://onnxruntime.ai/docs/execution-providers/) · [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) · [DPDFNet](https://github.com/ceva-ip/DPDFNet) · [MDX-Net](https://github.com/kuielab/mdx-net-submission).
+
+## 6. Complemento WavePad — linha do tempo, regiões e histórico
+
+### Retomada da implementação
+
+Durante a revisão, o checkout em J estava na branch feat/p1-chunked-wav-split. Os commits 0816f1b e 552c087 já continham, respectivamente, leitura PCM16 por blocos com split L/R e espectrograma com cache, zoom e pan. Havia trabalho de P2 em curso em studio.py, audio.py e nos módulos profile, project e render. Esta fotografia descreve o código encontrado; confirme o HEAD e a suíte no início da próxima sessão. Preserve e continue o trabalho em andamento. Se usar um clone que contém apenas main, recupere a branch de trabalho do chat que implementou P1 antes de retomá-lo.
+
+### Base da referência
+
+Os quatro comandos de zoom do WavePad convergem em uma atualização comum de intervalo; o caminho de zoom na seleção testa as duas posições antes de delegar. A lista de regiões converte duas posições em texto para cada registro. Os caminhos de desfazer/refazer e o gerenciador de histórico têm pontos de entrada identificáveis. O formato de armazenamento e a política do cache permanecem em aberto. Os hashes, chamadas e offsets conferidos estão em test-output/wavepad-static/verified-timeline-trace.json na bancada local. [Linha do tempo WavePad](https://help.nchsoftware.com/help/en/wavepad/win/screenref.html) · [Marcadores e regiões](https://help.nchsoftware.com/help/en/wavepad/win/bookmarks.html) · [Desfazer e refazer](https://help.nchsoftware.com/help/en/wavepad/win/undoredo.html)
+
+### P1 complementar — uma janela de visualização para todas as camadas
+
+- [ ] Reusar SampleSpan, pixel_to_frame, frame_to_pixel, zoom_span e pan_span já encontrados no Studio. Uma única janela [view_start, view_end) controla a régua, a forma de onda de detalhe, o espectrograma e seus overlays de cursor e seleção. O zoom no ponteiro preserva o frame sob o ponteiro dentro do limite imposto pela borda do arquivo. Ao chegar ao início ou fim, ajustar a janela inteira mantendo seu comprimento quando possível.
+- [ ] Acrescentar uma visão geral navegável. Produzir min/max por coluna e por canal lendo blocos limitados; um impulso de uma amostra deve continuar visível. Usar o leitor já implementado. Calcular em segundo plano, com limite de memória e cancelamento ao abrir outra fonte. Reutilizar os dados cruzados em deslocamentos sobrepostos; resultados de uma solicitação antiga só podem atualizar a vista se a versão da fonte e a geração da visualização ainda corresponderem.
+- [ ] Acrescentar zoom na seleção e retorno à visualização integral ao lado do zoom e pan atuais. Zoom vertical de waveform altera apenas escala de exibição. Seleção vazia deixa a vista intacta e recebe indicação apropriada. Nenhum gesto de navegação cria uma entrada no histórico de edição.
+
+**Aceite.** Zoom por cursor e por seleção, cliques na visão geral, pan perto das bordas e alternância waveform/espectrograma mantêm a mesma seleção em frames. Testar arquivo curto, largura mínima, alta ampliação, antífase e impulso de uma amostra. Verificar que um resultado assíncrono atrasado da fonte anterior não substitui a vista atual. Medir abertura e reuso de cache no mesmo arquivo do benchmark P1.
+
+### P2 complementar — regiões persistentes e histórico não destrutivo
+
+- [ ] Integrar às classes de projeto e render já em curso. Um marcador é id, frame e rótulo. Uma região é id, início, fim exclusivo, rótulo e opcionalmente canais. Use o ID para identidade; nomes podem repetir e duas regiões podem se sobrepor. Validar limites, seleção não vazia e mapa de canais. Guardar os metadados no projeto com a identidade da fonte. Projetos antigos devem abrir com listas vazias ou passar pela migração prevista pelo schema.
+- [ ] A lista de regiões deve criar a partir da seleção corrente, selecionar de volta, renomear, excluir e escutar. Prévia A/B, loop e exportação usam o mesmo SampleSpan. A primeira entrega privilegia uma região por ação. Montagem de várias regiões, crossfade e lote podem ser incrementos independentes após o render individual.
+- [ ] Introduzir uma revisão de edição apenas ao concluir um comando, inclusive ao terminar um arraste de edição editável. Use estados de metadados ou comandos reversíveis já compatíveis com a estrutura de Project. Uma nova edição depois de desfazer descarta o caminho de refazer. Falha de validação, cancelamento ou erro de render não desloca o cursor do histórico. O projeto salva atomicamente a revisão ativa; persistir a pilha de desfazer entre sessões fica condicionado a uma extensão testada do schema. Cada render fixa sua revisão e o resultado só é apresentado como atual quando corresponde a ela.
+- [ ] Manter o layout visual original do open-audio-restore. Utilize os fluxos funcionais da referência em uma interface própria.
+
+**Aceite.** Criar uma região, renomear, excluir, desfazer/refazer e salvar/reabrir preservam ID, rótulo e limites. Uma revisão nova depois de undo invalida redo. Preview/exportação concordam no intervalo e canais. Um projeto legado sem marcadores abre. Alteração de zoom ou seleção não aparece na pilha. Cancelamento ou erro preserva a revisão anterior e o hash da fonte. Verificar que trocar de revisão durante um render impede apresentar saída antiga como resultado da revisão nova.
+
+### Ordem para a equipe em atividade
+
+1. Termine e revise o P2 em andamento, incluindo a compatibilidade da sessão e a paridade de prévia/exportação. Use os módulos, testes e contratos existentes.
+2. Enquanto o contrato de projeto é estabilizado, prepare testes puros da transformação frame/pixel e da agregação min/max. Integre a visão geral quando a pessoa responsável por studio.py liberar esse arquivo.
+3. Aplique a seção de regiões/histórico na sequência, começando por persistência e testes de ida e volta da revisão. Depois, conecte a interface.
