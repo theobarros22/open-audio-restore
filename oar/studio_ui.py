@@ -174,7 +174,7 @@ def build_workspace(app, *, width, overview_height, palettes, default_palette):
     for name, text, command in (("vzoom_reset_button", "V 1×", app.vertical_zoom_reset),
                                 ("vzoom_in_button", "V +", app.vertical_zoom_in),
                                 ("vzoom_out_button", "V −", app.vertical_zoom_out)):
-        button = ttk.Button(view_row, text=text, width=4, style="Nav.TButton", command=command)
+        button = ttk.Button(view_row, text=text, width=-4, style="Nav.TButton", command=command)
         setattr(app, name, button)
         button.pack(side="right", padx=(4, 0))
     app.overview_frame = _row(editor)
