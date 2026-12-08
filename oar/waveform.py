@@ -304,6 +304,8 @@ class WaveformCache:
 
     Instances are not thread-safe. Callers sharing an instance across threads
     must serialize every operation, including invalidation and clearing.
+    Exact edge caching retains source PCM in memory until eviction or clear;
+    current_bytes accounts for cache entries, not temporary working memory.
     """
 
     def __init__(
@@ -327,10 +329,14 @@ class WaveformCache:
         self._hits = 0
         self._misses = 0
         self._current_bytes = 0
-        # ponytail: fixed 1/8 edge reservation caps tile capacity at 7/8;
+        # ponytail: fixed edge reservations cap tile capacity at 3/8;
         # switch to a shared LRU if measured workloads need dynamic allocation.
         self._edge_limit = max_bytes // 8
         self._edge_bytes = 0
+        # Raw boundary buckets are bounded separately to reuse exact samples on pan.
+        self._raw_limit = max_bytes // 2
+        self._raw_bytes = 0
+        self._raw_edges: OrderedDict[tuple, tuple[array, array, array]] = OrderedDict()
         self._edges: OrderedDict[
             tuple[SourceFingerprint, int, int, int], tuple[int, int, int]
         ] = OrderedDict()
@@ -357,7 +363,7 @@ class WaveformCache:
 
     @property
     def current_bytes(self) -> int:
-        return self._current_bytes + self._edge_bytes
+        return self._current_bytes + self._edge_bytes + self._raw_bytes
 
     @property
     def entry_count(self) -> int:
@@ -371,7 +377,10 @@ class WaveformCache:
         stale_edges = [key for key in self._edges if key[0].path == resolved_path]
         for key in stale_edges:
             self._edge_bytes -= self._edges.pop(key)[2]
-        return len(stale_keys) + len(stale_edges)
+        stale_raw = [key for key in self._raw_edges if key[0].path == resolved_path]
+        for key in stale_raw:
+            self._raw_bytes -= self._raw_entry_size(key, self._raw_edges.pop(key))
+        return len(stale_keys) + len(stale_edges) + len(stale_raw)
 
     def _check_fingerprint(self, path: Path | str) -> SourceFingerprint:
         fp = SourceFingerprint.from_path(path)
@@ -395,6 +404,25 @@ class WaveformCache:
         self._current_bytes = 0
         self._edges.clear()
         self._edge_bytes = 0
+        self._raw_edges.clear()
+        self._raw_bytes = 0
+
+    def _raw_entry_size(self, key, samples):
+        return (sys.getsizeof(key) + sum(sys.getsizeof(item) for item in key)
+                + sys.getsizeof(key[0].path) + sys.getsizeof(key[0].__dict__)
+                + sys.getsizeof(samples) + sum(sys.getsizeof(part) for part in samples) + 128)
+
+    def _store_raw(self, key, samples):
+        size = self._raw_entry_size(key, samples)
+        if size > self._raw_limit:
+            return
+        if key in self._raw_edges:
+            self._raw_bytes -= self._raw_entry_size(key, self._raw_edges.pop(key))
+        while self._raw_edges and self._raw_bytes + size > self._raw_limit:
+            old_key, old_samples = self._raw_edges.popitem(last=False)
+            self._raw_bytes -= self._raw_entry_size(old_key, old_samples)
+        self._raw_edges[key] = samples
+        self._raw_bytes += size
 
     def _store_edge(self, key, low: int, high: int) -> None:
         # Count shared objects again and allow for OrderedDict entry overhead.
@@ -464,7 +492,7 @@ class WaveformCache:
         self._misses += 1
 
         tile_bytes = tile.nbytes
-        tile_limit = self._max_bytes - self._edge_limit
+        tile_limit = self._max_bytes - self._edge_limit - self._raw_limit
         if tile_bytes <= tile_limit:
             while self._entries and self._current_bytes + tile_bytes > tile_limit:
                 _, evicted = self._entries.popitem(last=False)
@@ -586,7 +614,9 @@ class WaveformCache:
             col_max[x] = c_max
 
         pending_edges = []
-        for fragments in edge_fragments.values():
+        pending_raw = []
+        pending_raw_bytes = 0
+        for bucket, fragments in edge_fragments.items():
             _check_cancelled(is_cancelled)
             missing = []
             for lo, hi, x in fragments:
@@ -600,24 +630,63 @@ class WaveformCache:
                     col_max[x] = max(col_max[x], cached[1])
             if not missing:
                 continue
-            edge_min = [_SENTINEL_MIN] * len(missing)
-            edge_max = [_SENTINEL_MAX] * len(missing)
-            edge_span = SampleSpan(min(lo for lo, _, _, _ in missing),
-                                   max(hi for _, hi, _, _ in missing))
-            for block in read_blocks(path, span=edge_span, block_frames=self._block_frames):
-                _check_cancelled(is_cancelled)
-                samples = _extract_channel_pcm16(block.pcm16, channel, audio_info.channels)
-                for index, (lo, hi, x, key) in enumerate(missing):
-                    start = max(lo, block.start_frame) - block.start_frame
-                    end = min(hi, block.start_frame + block.frames) - block.start_frame
-                    if start < end:
-                        values = samples[start:end]
-                        edge_min[index] = min(edge_min[index], min(values))
-                        edge_max[index] = max(edge_max[index], max(values))
-            for index, (_, _, x, key) in enumerate(missing):
-                col_min[x] = min(col_min[x], edge_min[index])
-                col_max[x] = max(col_max[x], edge_max[index])
-                pending_edges.append((key, edge_min[index], edge_max[index]))
+            raw_key = (fingerprint, channel, bucket_frames, bucket)
+            cached_bucket = self._raw_edges.get(raw_key)
+            bucket_start = bucket * bucket_frames
+            bucket_end = min(audio_info.frames, bucket_start + bucket_frames)
+            raw_estimate = (bucket_end - bucket_start) * 2 + (bucket_end - bucket_start) // 16 + 1536
+            if cached_bucket is None and pending_raw_bytes + raw_estimate > self._raw_limit:
+                edge_span = SampleSpan(min(lo for lo, _, _, _ in missing),
+                                       max(hi for _, hi, _, _ in missing))
+                edge_min = [_SENTINEL_MIN] * len(missing)
+                edge_max = [_SENTINEL_MAX] * len(missing)
+                for block in read_blocks(path, span=edge_span, block_frames=self._block_frames):
+                    _check_cancelled(is_cancelled)
+                    block_samples = _extract_channel_pcm16(block.pcm16, channel, audio_info.channels)
+                    for i, (lo, hi, _, _) in enumerate(missing):
+                        start = max(lo, block.start_frame) - block.start_frame
+                        end = min(hi, block.start_frame + block.frames) - block.start_frame
+                        if start < end:
+                            values = block_samples[start:end]
+                            edge_min[i] = min(edge_min[i], min(values))
+                            edge_max[i] = max(edge_max[i], max(values))
+                for i, (_, _, x, key) in enumerate(missing):
+                    col_min[x] = min(col_min[x], edge_min[i])
+                    col_max[x] = max(col_max[x], edge_max[i])
+                    pending_edges.append((key, edge_min[i], edge_max[i]))
+                continue
+            if cached_bucket is None:
+                samples = array('h')
+                edge_span = SampleSpan(bucket_start, bucket_end)
+                for block in read_blocks(path, span=edge_span, block_frames=self._block_frames):
+                    _check_cancelled(is_cancelled)
+                    samples.extend(_extract_channel_pcm16(block.pcm16, channel, audio_info.channels))
+                mins = array('h')
+                maxs = array('h')
+                for offset in range(0, len(samples), 64):
+                    segment = samples[offset:offset + 64]
+                    mins.append(min(segment))
+                    maxs.append(max(segment))
+                cached_bucket = (samples, mins, maxs)
+                pending_raw.append((raw_key, cached_bucket))
+                pending_raw_bytes += self._raw_entry_size(raw_key, cached_bucket)
+            else:
+                self._raw_edges.move_to_end(raw_key)
+            samples, mins, maxs = cached_bucket
+            for lo, hi, x, key in missing:
+                first, last = lo - bucket_start, hi - bucket_start
+                left = min(last, ((first + 63) // 64) * 64)
+                right = max(left, (last // 64) * 64)
+                low, high = _SENTINEL_MIN, _SENTINEL_MAX
+                for values in (samples[first:left], mins[left // 64:right // 64],
+                               samples[right:last]):
+                    if values:
+                        low, high = min(low, min(values)), max(high, max(values))
+                if right > left:
+                    high = max(high, max(maxs[left // 64:right // 64]))
+                col_min[x] = min(col_min[x], low)
+                col_max[x] = max(col_max[x], high)
+                pending_edges.append((key, low, high))
 
         if span_frames < width:
             _fill_high_magnification_gaps(col_min, col_max)
@@ -628,6 +697,8 @@ class WaveformCache:
             raise ValueError("Source WAV changed during waveform computation.")
         for key, low, high in pending_edges:
             self._store_edge(key, low, high)
+        for key, samples in pending_raw:
+            self._store_raw(key, samples)
         return WaveformView(
             channel=channel,
             span=span,
