@@ -1,0 +1,38 @@
+# Continuação da seção 6 — validação de integração
+
+Datas da rodada: 2026-12-07–08 (America/Sao_Paulo). Checkout: unidade J, branch `feat/p1-chunked-wav-split`.
+
+O handoff descrevia P2 em andamento, mas o checkout já continha P2 (`d65e467`), visão geral/regiões/histórico (`34c36fb`) e a fundação P3 (`6df5d8e`). A integração partiu de `316278c`. Durante o trabalho entrou o commit externo `07289bf`, atualizando o diário, e apareceram alterações concorrentes de stems, diagnóstico e distribuição. Esses arquivos e os dois planos previamente modificados foram preservados e não incluídos nos commits desta integração.
+
+## P2 e contratos
+
+Commit `b305d4f`: seleção explícita e ordenada de canais na prévia e exportação; cancelamento durante a escrita e antes da publicação; verificação da fonte e rollback das saídas; cópias independentes dos snapshots do histórico; persistência da revisão ativa e SHA-256 opcional no projeto.
+
+Projetos antigos abrem com revisão 1 e listas de marcadores/regiões vazias quando omitidas. A pilha de desfazer permanece apenas na sessão. Realocação exige SHA-256 conhecido: tamanho, taxa e duração iguais não demonstram identidade. Um projeto antigo sem hash ainda abre no caminho original; para permitir realocação futura, reabra com o original disponível, aguarde sua verificação e salve novamente.
+
+## Visão geral e detalhe
+
+Commit `af1e687`: espectrograma e waveform rejeitam fonte modificada durante o cálculo, e a waveform respeita cancelamento após a última leitura. A quota dos picos considera os objetos Python dos tiles, em vez de contar apenas um payload PCM16 hipotético. Bordas parciais são lidas por blocos e agrupadas por bucket, evitando mostrar em uma coluna um pico que está fora dela ou fora da janela.
+
+## Studio
+
+Commit `559edfd`: A/B, resíduo, loop e exportação compartilham frames e canais. Callbacks atrasados são rejeitados após mudança de fonte, seleção ou revisão. Edições de metadados invalidam resultados anteriores. Marcadores têm ações de criar, navegar, renomear e excluir; navegação não cria revisão. O cursor de navegação é comum entre detalhe e visão geral. Hash e abertura/verificação de projeto rodam em worker.
+
+## Comandos e resultados
+
+- `rtk proxy python test_audio.py`: passou antes e depois; redução de ruído 9,26/9,15 dB e razão do tom alinhado 1,000. Split e hash da fonte preservados.
+- `rtk proxy python -m unittest discover -s tests -v`: baseline de 78 testes passou em 62,411 s. Nenhuma falha prévia da suíte foi encontrada.
+- Suíte integrada final: 108 testes passaram em 93,731 s, incluindo 25 regressões desta integração e os testes concorrentes de stems presentes naquele momento. Essa execução valida contratos sintéticos; não demonstra qualidade perceptiva dos stems.
+- `rtk proxy python -m unittest discover -s tests -p 'test*continuation.py' -v`: 25 regressões passaram. As falhas foram reproduzidas antes das correções.
+- `rtk proxy python test-output/continuation-integration/run_acceptance.py`: WAV sintético retido, split bit-exato com blocos de 137 frames, impulso visível em antífase por canal, região `[1234,9876)` reaberta com ID/revisão, prévia igual ao WAV PCM16 mono do canal R e SHA original inalterado.
+- `rtk proxy python test-output/studio-continuation/smoke.py`: Tk real abriu fonte, aguardou overview/espectrograma/hash, alternou waveform e espectrograma, navegou, criou marcador/região e salvou/reabriu. Nenhum erro de callback; SHA original preservado.
+- A revisão cruzada verificou a agregação da waveform contra leitura direta em dois canais e intervalos desalinhados. Os testes persistentes e seus logs são a evidência reproduzível desta entrega; verificações exploratórias sem log não entram na contagem da suíte.
+- `rtk git diff --check`: passou.
+
+Logs, WAVs e scripts locais ficam em `test-output/continuation-baseline/`, `test-output/core-continuation/`, `test-output/continuation-waveform/`, `test-output/studio-continuation/` e `test-output/continuation-integration/`. São artefatos locais ignorados pelo Git. O contexto inicial e o diff dos documentos previamente modificados foram guardados antes das edições.
+
+## Limites
+
+A primeira execução do benchmark sintético de 60 minutos foi interrompida pelo runner (`runner pipe closed before exit`) antes de produzir relatório. Ela não demonstra tempo de abertura nem latência de cache. O arquivo sintético PCM16 estéreo de 48 kHz, 172.800.000 frames e 691.200.044 bytes permaneceu na bancada local. A tentativa com `tracemalloc` também foi encerrada para evitar confundir custo de instrumentação com tempo de uso.
+
+Sem avaliação auditiva nesta rodada. O cursor implementado representa navegação, sem rastrear a posição de reprodução do dispositivo. A verificação SHA antiga descarta seu resultado após trocar de fonte, mas pode continuar sua leitura em segundo plano. O fingerprint rápido da sessão usa tamanho/data; a conferência integral de conteúdo ocorre na abertura de projetos com SHA. A quota de tiles não inclui todo o overhead de chaves e do `OrderedDict`, e não é um teto de RAM do processo. O render existente acumula o intervalo solicitado em memória apesar das leituras por blocos: exportar gravações inteiras muito longas ainda exige medir RAM e evoluir o DSP para streaming. O benchmark histórico P1 não pode ser comparado diretamente sem sua fonte original.
