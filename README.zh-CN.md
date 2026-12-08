@@ -16,9 +16,11 @@ open-audio-restore 是面向 Windows 的免费、开源、本地非破坏性音�
 
 ## 下载并了解 Studio
 
+[查看葡萄牙语、英语和中文工具截图](docs/ferramentas-studio-trilingue.md#简体中文)
+
 [**下载 Windows x64 安装程序 — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [发布说明与 SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
 
-运行安装程序，然后从「开始」菜单打开 **Open Audio Restore**。安装包包含 Python。此未签名测试版已在开发机上测试，尚未在全新 Windows 环境中验证。[安装指南](docs/windows-installation.md#在-windows-上安装)。
+运行安装程序，然后从「开始」菜单打开 **Open Audio Restore**。安装包包含 Python。此未签名测试版已在开发机和 GitHub 托管的 Windows Server 2022 虚拟机上测试。[安装指南](docs/windows-installation.md#在-windows-上安装)。
 
 ![已安装的 Studio，显示立体声概览、频谱图和处理面板](docs/assets/windows-beta-zh-CN.jpg)
 

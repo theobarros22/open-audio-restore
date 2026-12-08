@@ -18,9 +18,11 @@ Um restaurador de áudio **local, gratuito, código aberto e não destrutivo par
 
 ## Instale e conheça o Studio
 
+[Veja as ferramentas em português, inglês e chinês](docs/ferramentas-studio-trilingue.md)
+
 [**Baixar instalador Windows x64 — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [Notas e verificação SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
 
-Execute o instalador e abra **Open Audio Restore** no menu Iniciar. O pacote inclui Python. A versão beta foi testada na máquina de desenvolvimento e ainda não foi validada em um Windows limpo. O instalador não possui assinatura digital. [Guia de instalação](docs/windows-installation.md#instalar).
+Execute o instalador e abra **Open Audio Restore** no menu Iniciar. O pacote inclui Python. O instalador foi testado na máquina de desenvolvimento e em uma máquina virtual Windows Server 2022 hospedada pelo GitHub. O instalador não possui assinatura digital. [Guia de instalação](docs/windows-installation.md#instalar).
 
 ![Studio instalado com visão geral estéreo, espectrograma e painel de tratamento em português](docs/assets/windows-beta-pt-BR.jpg)
 
@@ -120,7 +122,7 @@ python -m benchmarks.run --out test-output/bench-local
 | **P1** | Leitura por blocos, `split` bit-exato, espectrograma + visão geral min/max navegável | Concluído |
 | **P2** | Perfil por canal, máscara tempo-frequência, resíduo, projetos `.oar.json`, regiões e undo/redo | Concluído |
 | **P3** | IA local para fala (manifesto SHA-256, adaptador, fallback clássico) + avaliação DeepFilterNet / DPDFNet2 | Fundação concluída · avaliação de pesos aberta |
-| **P4** | Build Windows, CI, avisos de terceiros e release beta | Beta publicada; validação em Windows limpo pendente |
+| **P4** | Build Windows, CI, avisos de terceiros e release beta | Beta publicada; teste automatizado em Windows Server 2022 concluído |
 | **P5** | Separação voz musical + acompanhamento (2 stems), *de-clipping* de voz estourada e remix equilibrado | Próximo foco prático |
 
 O plano completo de engenharia está documentado em [docs/superpowers/plans/2026-12-07-open-audio-restore.md](docs/superpowers/plans/2026-12-07-open-audio-restore.md).

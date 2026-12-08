@@ -14,9 +14,11 @@ open-audio-restore is a free, open-source, non-destructive Windows audio restora
 
 ## Download and explore Studio
 
+[See the tools in Portuguese, English and Chinese](docs/ferramentas-studio-trilingue.md#english)
+
 [**Download Windows x64 installer — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [Release notes and SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
 
-Run the installer and open **Open Audio Restore** from the Start menu. Python is included. This unsigned beta was tested on the development host and has not yet been tested on a clean Windows installation. [Installation guide](docs/windows-installation.md#install-on-windows).
+Run the installer and open **Open Audio Restore** from the Start menu. Python is included. This unsigned beta was tested on the development host and a GitHub-hosted Windows Server 2022 virtual machine. [Installation guide](docs/windows-installation.md#install-on-windows).
 
 ![Installed Studio with stereo overview, spectrogram and processing panel](docs/assets/windows-beta-en.jpg)
 
