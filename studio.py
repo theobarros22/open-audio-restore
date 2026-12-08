@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import hashlib
+from dataclasses import replace
 import math
 import os
 from pathlib import Path
 import shutil
 import tempfile
 import threading
+import uuid
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 import wave
@@ -216,12 +219,15 @@ class Studio:
         self.info: AudioInfo | None = None
         self.source: Path | None = None
         self.fingerprint: SourceFingerprint | None = None
+        self.source_sha256: str | None = None
         self.cleaned: Path | None = None
         self.residual: Path | None = None
         self.channels = 0
         self.duration = 0.0
         self.view_span: SampleSpan | None = None
         self.selection_span: SampleSpan | None = None
+        self.selection_channels: tuple[int, ...] | None = None
+        self.cursor_frame: int | None = None
         self.profiles: dict[str, NoiseProfile] = {}
         self.operations: list[RenderOperation] = []
         self.render_history: list[dict] = []
@@ -248,6 +254,7 @@ class Studio:
         self.render_job_active = False
         self._cancel_event = threading.Event()
         self._job_seq = 0
+        self._project_open_seq = 0
         self._pending_close = False
         self.plots: list[tk.Canvas] = []
         self.plot_items: list[int] = []
@@ -311,14 +318,16 @@ class Studio:
 
         playback = ttk.Frame(frame)
         playback.pack(fill="x", pady=(5, 0))
-        self.before_button = ttk.Button(playback, text="Ouvir antes", command=lambda: self.play(self.source))
-        self.after_button = ttk.Button(playback, text="Ouvir depois", command=lambda: self.play(self.cleaned))
+        self.before_button = ttk.Button(playback, text="Ouvir antes", command=lambda: self.play_selection("original"))
+        self.after_button = ttk.Button(playback, text="Ouvir depois", command=lambda: self.play_selection("treated"))
         self.residual_button = ttk.Button(
-            playback, text="Ouvir resíduo", command=lambda: self.play(self.residual)
+            playback, text="Ouvir resíduo", command=lambda: self.play_selection("residual")
         )
         self.stop_button = ttk.Button(playback, text="Parar", command=self.stop_playback)
         for button in (self.before_button, self.after_button, self.residual_button, self.stop_button):
             button.pack(side="left", padx=(0, 5))
+        self.loop_playback = tk.BooleanVar(value=False)
+        ttk.Checkbutton(playback, text="Loop", variable=self.loop_playback).pack(side="left")
 
         nav = ttk.Frame(frame)
         nav.pack(fill="x", pady=(6, 2))
@@ -477,6 +486,17 @@ class Studio:
         ):
             button.pack(side="left", padx=(0, 4))
 
+        marker_row = ttk.Frame(frame)
+        marker_row.pack(fill="x", pady=(3, 0))
+        self.marker_box = ttk.Combobox(marker_row, state="readonly", width=25)
+        self.marker_box.pack(side="left", padx=(0, 4))
+        self.marker_buttons = []
+        for text, command in (("Marcar cursor", self.create_marker), ("Ir", self.jump_marker),
+                              ("Renomear", self.rename_marker), ("Excluir", self.delete_marker)):
+            button = ttk.Button(marker_row, text=text, command=command)
+            button.pack(side="left", padx=(0, 4))
+            self.marker_buttons.append(button)
+
         self.status = tk.StringVar(value="Abra um WAV PCM de 16 bits.")
         ttk.Label(frame, textvariable=self.status, wraplength=620).pack(anchor="w", pady=(6, 0))
         self.start.trace_add("write", self.on_entries_change)
@@ -529,12 +549,12 @@ class Studio:
                 self.save_project_button,
                 idle and loaded and self.source is not None and self.fingerprint is not None,
             ),
-            (self.save_button, idle and self.cleaned is not None),
+            (self.save_button, idle and loaded and bool(self.operations)),
             (self.undo_button, can_undo),
             (self.redo_button, can_redo),
-            (self.before_button, self.source is not None),
-            (self.after_button, self.cleaned is not None),
-            (self.residual_button, self.residual is not None),
+            (self.before_button, idle and loaded),
+            (self.after_button, idle and loaded and bool(self.operations)),
+            (self.residual_button, idle and loaded and bool(self.operations)),
             (self.stop_button, self.source is not None),
             (self.process_button, idle and loaded and bool(self.plots)),
             (self.mask_button, idle and loaded and bool(self.plots)),
@@ -556,6 +576,8 @@ class Studio:
             (self.export_region_button, idle and loaded and has_region),
         ):
             button.state(["!disabled" if enabled else "disabled"])
+        for button in self.marker_buttons:
+            button.state(["!disabled" if idle and loaded else "disabled"])
 
     def choose(self):
         path = filedialog.askopenfilename(filetypes=[("WAV", "*.wav")])
@@ -573,8 +595,10 @@ class Studio:
         ):
             selections = (self.selection_span,)
         return Project(
+            revision_id=self.history.revision_id if self.history is not None else 1,
             source_path=str(self.source),
             source_fingerprint=self.fingerprint,
+            source_sha256=self.source_sha256,
             rate_hz=self.info.rate_hz,
             channels=self.info.channels,
             frames=self.info.frames,
@@ -608,10 +632,13 @@ class Studio:
         self.info = info
         self.source = resolved
         self.fingerprint = fingerprint
+        self.source_sha256 = None
         self.channels = info.channels
         self.duration = info.duration_s
         self.view_span = SampleSpan(0, info.frames)
         self.selection_span = None
+        self.selection_channels = None
+        self.cursor_frame = None
         self.cleaned = None
         self.residual = None
         self.profiles = {}
@@ -632,11 +659,13 @@ class Studio:
             self.cache = SpectrogramCache(max_bytes=CACHE_MAX_BYTES)
         with self._wave_cache_lock:
             self.wave_cache = WaveformCache(max_bytes=WAVE_CACHE_MAX_BYTES)
+        self.history = None
         self.history = EditHistory(self._build_project_snapshot(), description="Abrir WAV")
         self._set_entries("0", "")
         self.filename.set(f"{info.path.name}  ·  {info.rate_hz:,} Hz  ·  {info.duration_s:.2f} s")
         self._build_plots()
         self._refresh_regions_ui()
+        self._refresh_markers_ui()
         self.status.set(
             "Renderizando espectrograma…"
             if self.layer.get() == "Espectrograma"
@@ -645,7 +674,27 @@ class Studio:
         self.refresh_buttons()
         self.request_overview_render()
         self.request_render(check_source=False)
+        self._request_source_hash()
         return True
+
+    def _request_source_hash(self):
+        source, fingerprint, version = self.source, self.fingerprint, self._source_version
+
+        def worker():
+            try:
+                with source.open("rb") as handle:
+                    digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                if SourceFingerprint.from_path(source) != fingerprint:
+                    return
+            except OSError:
+                return
+            self._schedule(self._apply_source_hash, version, fingerprint, digest)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_source_hash(self, version, fingerprint, digest):
+        if not self._closed and version == self._source_version and fingerprint == self.fingerprint:
+            self.source_sha256 = digest
 
     def _plot_label_text(self, channel_name: str) -> str:
         if self.info is None:
@@ -685,6 +734,7 @@ class Studio:
             canvas.bind("<ButtonRelease-1>", self.select_end)
             canvas.bind("<MouseWheel>", self.on_mouse_wheel)
             canvas.bind("<Shift-MouseWheel>", self.on_shift_mouse_wheel)
+            canvas.bind("<Motion>", self.on_cursor_move)
             self.plots.append(canvas)
             self.plot_items.append(item_id)
         self._update_axis_label()
@@ -751,29 +801,37 @@ class Studio:
         except (OSError, EOFError, ValueError, wave.Error) as error:
             self.fingerprint = None
             self.selection_span = None
+            self.selection_channels = None
+            self.cursor_frame = None
             self.anchor_frame = None
             self.history = None
             self._refresh_regions_ui()
+            self._refresh_markers_ui()
             self.status.set(f"Arquivo alterado no disco e inválido: {error}")
             self.refresh_buttons()
             return True
 
         self.info = new_info
         self.fingerprint = current_fp
+        self.source_sha256 = None
         self.channels = new_info.channels
         self.duration = new_info.duration_s
         self.view_span = SampleSpan(0, new_info.frames)
         self.selection_span = None
+        self.selection_channels = None
+        self.cursor_frame = None
         self.anchor_frame = None
         self.history = EditHistory(self._build_project_snapshot(), description="Recarregar WAV")
         self._set_entries("0", "")
         self.filename.set(f"{new_info.path.name}  ·  {new_info.rate_hz:,} Hz  ·  {new_info.duration_s:.2f} s")
         self._build_plots()
         self._refresh_regions_ui()
+        self._refresh_markers_ui()
         self.status.set("Arquivo alterado no disco. Visualização recarregada e seleção limpa.")
         self.refresh_buttons()
         self.request_overview_render()
         self.request_render(check_source=False)
+        self._request_source_hash()
         return True
 
     def request_overview_render(self):
@@ -861,9 +919,14 @@ class Studio:
     def _refresh_overview_overlay(self):
         self.overview_canvas.delete("view_rect")
         self.overview_canvas.delete("sel_rect")
+        self.overview_canvas.delete("cursor")
         if self.info is None or self.info.frames <= 0:
             return
         full_span = SampleSpan(0, self.info.frames)
+        cursor = getattr(self, "cursor_frame", None)
+        if cursor is not None:
+            x = frame_to_pixel(cursor, WIDTH, full_span)
+            self.overview_canvas.create_line(x, 0, x, OVERVIEW_HEIGHT, fill="#f9cc79", tags="cursor")
         sel_px = selection_pixels(self.selection_span, full_span, WIDTH)
         if sel_px is not None:
             sx0, sx1 = sel_px
@@ -898,6 +961,7 @@ class Studio:
             return
         full_span = SampleSpan(0, self.info.frames)
         target_frame = pixel_to_frame(event.x, WIDTH, full_span)
+        self.cursor_frame = target_frame
         new_span = center_span_on_frame(self.view_span, self.info.frames, target_frame)
         self._apply_view_span(new_span)
 
@@ -1266,12 +1330,14 @@ class Studio:
         if self.info is None or self.view_span is None:
             return
         self.anchor_frame = pixel_to_frame(event.x, WIDTH, self.view_span)
+        self.selection_channels = None
         self.select_move(event)
 
     def select_move(self, event):
         if self.anchor_frame is None or self.info is None or self.view_span is None:
             return
         current_frame = pixel_to_frame(event.x, WIDTH, self.view_span)
+        self.cursor_frame = current_frame
         left, right = sorted((self.anchor_frame, current_frame))
         self.selection_span = SampleSpan(left, right) if right > left else None
         start_s = frame_to_seconds(left, self.info.rate_hz)
@@ -1289,6 +1355,7 @@ class Studio:
     def on_entries_change(self, *_):
         if self._syncing_entries or self.info is None:
             return
+        self.selection_channels = None
         try:
             start_s, end_s = self.bounds()
         except ValueError:
@@ -1308,6 +1375,11 @@ class Studio:
         rect = selection_pixels(self.selection_span, self.view_span, WIDTH)
         for canvas in self.plots:
             canvas.delete("interval")
+            canvas.delete("cursor")
+            cursor = getattr(self, "cursor_frame", None)
+            if cursor is not None and self.view_span is not None and self.view_span.start_frame <= cursor <= self.view_span.end_frame:
+                x = frame_to_pixel(cursor, WIDTH, self.view_span)
+                canvas.create_line(x, 0, x, HEIGHT, fill="#f9cc79", tags="cursor")
             if rect is not None:
                 x0, x1 = rect
                 canvas.create_rectangle(
@@ -1323,6 +1395,16 @@ class Studio:
                 )
         self._refresh_overview_overlay()
 
+    def on_cursor_move(self, event):
+        if self.view_span is not None:
+            self.cursor_frame = pixel_to_frame(event.x, WIDTH, self.view_span)
+            self.refresh_selection()
+
+    def _invalidate_render_result(self):
+        self.stop_playback()
+        self.cleaned = None
+        self.residual = None
+
     def _restore_from_project(self, project: Project):
         self.stop_playback()
         self.profiles = dict(project.profiles)
@@ -1333,6 +1415,7 @@ class Studio:
         self.cleaned = None
         self.residual = None
         self._refresh_regions_ui()
+        self._refresh_markers_ui()
         self.refresh_buttons()
 
     def undo(self):
@@ -1355,6 +1438,56 @@ class Studio:
         start_s = frame_to_seconds(region.start_frame, self.info.rate_hz)
         end_s = frame_to_seconds(region.end_frame, self.info.rate_hz)
         return f"{region.label or region.id} [{start_s:.2f}s–{end_s:.2f}s]"
+
+    def _selected_marker(self) -> Marker | None:
+        idx = self.marker_box.current()
+        return self.markers[idx] if 0 <= idx < len(self.markers) else None
+
+    def _refresh_markers_ui(self):
+        self.marker_box["values"] = tuple(f"{m.label or m.id} [{m.frame}]" for m in self.markers)
+        if self.markers:
+            self.marker_box.current(0)
+        else:
+            self.marker_box.set("")
+
+    def _commit_markers(self, project: Project, description: str):
+        self.history.commit(project, description)
+        self.markers = list(project.markers)
+        self._invalidate_render_result()
+        self._refresh_markers_ui()
+        self.refresh_buttons()
+
+    def create_marker(self):
+        if self.render_job_active or self.history is None or self.info is None or self._check_source_changed():
+            return
+        frame = self.cursor_frame if self.cursor_frame is not None else 0
+        marker = Marker(str(uuid.uuid4()), frame, f"Marcador {len(self.markers) + 1}")
+        self._commit_markers(self.history.current_project.with_marker_added(marker), "Criar marcador")
+
+    def delete_marker(self):
+        if self.render_job_active or self.history is None:
+            return
+        marker = self._selected_marker()
+        if marker is not None:
+            self._commit_markers(self.history.current_project.with_marker_deleted(marker.id), "Excluir marcador")
+
+    def rename_marker(self):
+        if self.render_job_active or self.history is None:
+            return
+        marker = self._selected_marker()
+        if marker is None:
+            return
+        label = simpledialog.askstring("Renomear marcador", "Nome:", initialvalue=marker.label, parent=self.window)
+        if label is not None and label.strip() != marker.label:
+            project = replace(self.history.current_project,
+                              markers=tuple(replace(m, label=label.strip()) if m.id == marker.id else m for m in self.markers))
+            self._commit_markers(project, "Renomear marcador")
+
+    def jump_marker(self):
+        marker = self._selected_marker()
+        if marker is not None and self.info is not None and self.view_span is not None:
+            self.cursor_frame = marker.frame
+            self._apply_view_span(center_span_on_frame(self.view_span, self.info.frames, marker.frame))
 
     def _refresh_regions_ui(self, selected_id: str | None = None):
         prev_region = self._selected_region()
@@ -1406,9 +1539,11 @@ class Studio:
             start_frame=selection.start_frame,
             end_frame=selection.end_frame,
             label=f"Região {seq}",
+            channels=self.selection_channels,
         )
         updated = self.history.current_project.with_region_added(region)
         self.history.commit(updated, f"Criar região {region.id}")
+        self._invalidate_render_result()
         self.regions = list(updated.regions)
         self._refresh_regions_ui(selected_id=region.id)
         self.status.set(f"Região criada: {region.label or region.id}")
@@ -1421,6 +1556,8 @@ class Studio:
         if region is None:
             return
         self.selection_span = region.span
+        self.selection_channels = region.channels
+        self.cursor_frame = region.start_frame
         start_s = frame_to_seconds(region.start_frame, self.info.rate_hz)
         end_s = frame_to_seconds(region.end_frame, self.info.rate_hz)
         self._set_entries(f"{start_s:.6f}", f"{end_s:.6f}")
@@ -1442,8 +1579,11 @@ class Studio:
         if new_label is None:
             return
         cleaned_label = new_label.strip()
+        if cleaned_label == region.label:
+            return
         updated = self.history.current_project.with_region_renamed(region.id, cleaned_label)
         self.history.commit(updated, f"Renomear região {region.id}")
+        self._invalidate_render_result()
         self.regions = list(updated.regions)
         self._refresh_regions_ui(selected_id=region.id)
         self.status.set(f"Região renomeada: {cleaned_label or region.id}")
@@ -1457,6 +1597,7 @@ class Studio:
             return
         updated = self.history.current_project.with_region_deleted(region.id)
         self.history.commit(updated, f"Excluir região {region.id}")
+        self._invalidate_render_result()
         self.regions = list(updated.regions)
         self._refresh_regions_ui()
         self.status.set(f"Região excluída: {region.label or region.id}")
@@ -1476,7 +1617,18 @@ class Studio:
         region = self._selected_region()
         if region is None:
             return
+        self.select_region()
         self._start_region_render_job(region=region, destination=None)
+
+    def play_selection(self, output: str):
+        if self.render_job_active or self.info is None or self.history is None:
+            return
+        if self._check_source_changed():
+            return
+        span = self._valid_selection() or SampleSpan(0, self.info.frames)
+        region = Region("selection", span.start_frame, span.end_frame,
+                        channels=self.selection_channels)
+        self._start_region_render_job(region=region, destination=None, output=output)
 
     def export_region(self):
         if (
@@ -1492,6 +1644,7 @@ class Studio:
         region = self._selected_region()
         if region is None:
             return
+        self.select_region()
         raw_slug = region.label or region.id
         safe_slug = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in raw_slug).strip("_") or region.id
         name = filedialog.asksaveasfilename(
@@ -1512,7 +1665,7 @@ class Studio:
             return
         self._start_region_render_job(region=region, destination=destination)
 
-    def _start_region_render_job(self, *, region: Region, destination: Path | None):
+    def _start_region_render_job(self, *, region: Region, destination: Path | None, output: str = "treated"):
         if (
             self.info is None
             or self.source is None
@@ -1528,11 +1681,13 @@ class Studio:
         job_seq = self._job_seq
         pinned_revision = self.history.revision_id
         pinned_source_version = self._source_version
+        pinned_selection = (self.selection_span, self.selection_channels)
 
         source = self.source
         fingerprint = self.fingerprint
         config = self.stft_config
-        operations = tuple(self.operations)
+        operations = () if output == "original" else tuple(self.operations)
+        render_output = "treated" if output == "original" else output
         profiles_map = dict(self.profiles)
         is_export = destination is not None
         label = (
@@ -1566,9 +1721,10 @@ class Studio:
                 request = RenderRequest(
                     source=source,
                     span=region.span,
+                    channels=region.channels,
                     operations=operations,
-                    outputs=("treated",),
-                    output_paths={"treated": out_path},
+                    outputs=(render_output,),
+                    output_paths={render_output: out_path},
                     profiles=profiles_map,
                     config=config,
                     expected_fingerprint=fingerprint,
@@ -1601,6 +1757,7 @@ class Studio:
                 region,
                 is_export,
                 result,
+                pinned_selection,
             )
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1615,6 +1772,7 @@ class Studio:
         region: Region,
         is_export: bool,
         result,
+        pinned_selection=None,
     ):
         if self._closed or job_seq != self._job_seq:
             if job_dir is not None:
@@ -1633,6 +1791,17 @@ class Studio:
             if job_dir is not None:
                 shutil.rmtree(job_dir, ignore_errors=True)
             self._on_render_cancelled(job_seq)
+            return
+        if self._check_source_changed():
+            if job_dir is not None:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            self._finish_render_job()
+            return
+        if not is_export and pinned_selection is not None and pinned_selection != (self.selection_span, self.selection_channels):
+            if job_dir is not None:
+                shutil.rmtree(job_dir, ignore_errors=True)
+            self.status.set("Seleção alterada; prévia descartada.")
+            self._finish_render_job()
             return
         if is_export:
             self.status.set(f"Região exportada: {out_path.name}")
@@ -1680,6 +1849,7 @@ class Studio:
         config = self.stft_config
         existing_profiles = dict(self.profiles)
         existing_ops = tuple(self.operations)
+        selection_channels = self.selection_channels
 
         def build_step(cancel_event: threading.Event):
             if cancel_event.is_set():
@@ -1693,7 +1863,8 @@ class Studio:
             )
             if cancel_event.is_set():
                 raise RenderCancelled("Render cancelled.")
-            op = ProfileDenoiseOp(profile_id=profile.profile_id, limit_db=limit_db)
+            op = ProfileDenoiseOp(profile_id=profile.profile_id, limit_db=limit_db,
+                                  channels=selection_channels)
             profiles_map = dict(existing_profiles)
             profiles_map[profile.profile_id] = profile
             return (
@@ -1726,7 +1897,8 @@ class Studio:
             gain_db = _parse_float(self.mask_gain_db.get(), "Ganho (dB)")
             band = FrequencyBand(low_hz, high_hz)
             band.validate_for(self.info.rate_hz)
-            op = SpectralGainOp(span=selection, band=band, gain_db=gain_db)
+            op = SpectralGainOp(span=selection, band=band, gain_db=gain_db,
+                                channels=self.selection_channels)
         except ValueError as error:
             self.status.set(str(error))
             return
@@ -1920,6 +2092,10 @@ class Studio:
             shutil.rmtree(job_dir, ignore_errors=True)
             self._on_render_cancelled(job_seq)
             return
+        if self._check_source_changed():
+            shutil.rmtree(job_dir, ignore_errors=True)
+            self._finish_render_job()
+            return
         if new_profile is not None:
             self.profiles[new_profile.profile_id] = new_profile
         self.operations.append(new_op)
@@ -1960,6 +2136,9 @@ class Studio:
             return
         if self._check_source_changed():
             return
+        if self.source_sha256 is None:
+            self.status.set("Aguarde a verificação SHA-256 do WAV antes de salvar o projeto.")
+            return
         name = filedialog.asksaveasfilename(
             defaultextension=".oar.json",
             filetypes=[("Projeto OAR", "*.oar.json"), ("JSON", "*.json")],
@@ -1982,40 +2161,71 @@ class Studio:
         )
         if not name:
             return
-        project_path = Path(name)
-        try:
-            project = load_project(project_path)
-            restored_ops = [_operation_from_dict(item) for item in project.operations]
+        self._project_open_seq += 1
+        token = (self._project_open_seq, self._source_version,
+                 self.history.revision_id if self.history is not None else None, self._job_seq)
+        self.status.set("Verificando projeto…")
+        self._resolve_project_async(Path(name), token)
+
+    def _project_open_current(self, token):
+        return not self._closed and not self.render_job_active and token == (
+            self._project_open_seq, self._source_version,
+            self.history.revision_id if self.history is not None else None, self._job_seq)
+
+    def _resolve_project_async(self, project_path, token, candidate_path=None):
+        def worker():
             try:
-                resolved_source = resolve_project_source(project)
+                project = load_project(project_path)
+                restored_ops = [_operation_from_dict(item) for item in project.operations]
+                resolved_source = resolve_project_source(project, candidate_path=candidate_path)
+                resolved_fingerprint = SourceFingerprint.from_path(resolved_source)
             except FileNotFoundError:
-                relink = filedialog.askopenfilename(
-                    title="Religar WAV original do projeto",
-                    filetypes=[("WAV", "*.wav")],
-                )
-                if not relink:
-                    self.status.set("Abertura de projeto cancelada.")
-                    return
-                resolved_source = resolve_project_source(
-                    project, candidate_path=Path(relink)
-                )
-        except (OSError, EOFError, ValueError, json.JSONDecodeError, wave.Error) as error:
-            messagebox.showerror("Abrir projeto", str(error))
+                self._schedule(self._on_project_missing, project_path, token)
+                return
+            except (OSError, EOFError, ValueError, json.JSONDecodeError, wave.Error) as error:
+                self._schedule(self._on_project_error, token, str(error))
+                return
+            self._schedule(self._on_project_ready, token, project_path, project, restored_ops, resolved_source, resolved_fingerprint)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_project_missing(self, project_path, token):
+        if not self._project_open_current(token):
+            return
+        relink = filedialog.askopenfilename(title="Religar WAV original do projeto", filetypes=[("WAV", "*.wav")])
+        if relink:
+            self._resolve_project_async(project_path, token, Path(relink))
+        else:
+            self.status.set("Abertura de projeto cancelada.")
+
+    def _on_project_error(self, token, message):
+        if self._project_open_current(token):
+            messagebox.showerror("Abrir projeto", message)
+
+    def _on_project_ready(self, token, project_path, project, restored_ops, resolved_source, resolved_fingerprint):
+        if not self._project_open_current(token):
+            return
+        try:
+            if SourceFingerprint.from_path(resolved_source) != resolved_fingerprint:
+                raise ValueError("WAV alterado após a verificação do projeto. Abra novamente.")
+        except (OSError, ValueError) as error:
+            self.status.set(str(error))
             return
 
         if not self.open_wav(resolved_source) or self.info is None:
             return
         self.profiles = dict(project.profiles)
+        self.source_sha256 = project.source_sha256 or self.source_sha256
         self.operations = restored_ops
         self.render_history = [dict(item) for item in project.renders]
         self.regions = list(project.regions)
         self.markers = list(project.markers)
         self._region_seq = len(self.regions)
         self.history = EditHistory(
-            self._build_project_snapshot(),
+            replace(self._build_project_snapshot(), revision_id=project.revision_id),
             description=f"Abrir projeto {project_path.name}",
         )
         self._refresh_regions_ui()
+        self._refresh_markers_ui()
         if project.selections:
             last_sel = project.selections[-1]
             if 0 <= last_sel.start_frame < last_sel.end_frame <= self.info.frames:
@@ -2032,7 +2242,8 @@ class Studio:
             try:
                 winsound.PlaySound(
                     str(path),
-                    winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT,
+                    winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT
+                    | (winsound.SND_LOOP if self.loop_playback.get() else 0),
                 )
             except RuntimeError as error:
                 self.status.set(f"Falha de reprodução: {error}")
@@ -2041,7 +2252,9 @@ class Studio:
         winsound.PlaySound(None, 0)
 
     def export(self):
-        if self.source is None or self.cleaned is None:
+        if self.source is None or self.info is None or self.history is None or self.render_job_active:
+            return
+        if self._check_source_changed():
             return
         name = filedialog.asksaveasfilename(
             defaultextension=".wav",
@@ -2053,9 +2266,10 @@ class Studio:
                 destination = Path(name)
                 if destination.exists() and os.path.samefile(destination, self.source):
                     raise ValueError("Escolha um caminho diferente do WAV original.")
-                with self.cleaned.open("rb") as original, destination.open("xb") as target:
-                    shutil.copyfileobj(original, target)
-                self.status.set(f"Salvo: {destination.name}")
+                span = self._valid_selection() or SampleSpan(0, self.info.frames)
+                region = Region("selection", span.start_frame, span.end_frame,
+                                channels=self.selection_channels)
+                self._start_region_render_job(region=region, destination=destination)
             except (OSError, ValueError) as error:
                 messagebox.showerror("Salvar WAV", str(error))
 
