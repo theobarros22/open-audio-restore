@@ -205,6 +205,7 @@ class RenderRequest:
     config: StftConfig = StftConfig()
     expected_fingerprint: SourceFingerprint | None = None
     block_frames: int = DEFAULT_BLOCK_FRAMES
+    channels: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.source, str):
@@ -213,6 +214,7 @@ class RenderRequest:
             raise ValueError("source must be a Path.")
         if self.span is not None and not isinstance(self.span, SampleSpan):
             raise ValueError("span must be a SampleSpan or None.")
+        _validate_channels(self.channels)
         if not isinstance(self.operations, tuple):
             raise ValueError("operations must be a tuple.")
         for op in self.operations:
@@ -268,6 +270,8 @@ def write_wav_atomic(
     rate_hz: int,
     channels: int,
     pcm16_chunks: Iterable[bytes],
+    *,
+    before_publish: Callable[[], None] | None = None,
 ) -> str:
     """Atomically write a mono or stereo 16-bit PCM WAV without overwriting existing files.
 
@@ -320,6 +324,8 @@ def write_wav_atomic(
         tmp_file = None
 
         sha256_hex = _sha256_file(temp_path)
+        if before_publish is not None:
+            before_publish()
         _publish_without_overwrite(temp_path, dest_path, published, temp_paths)
         return sha256_hex
     except BaseException:
@@ -457,6 +463,9 @@ def render(
 
     source = Path(request.source)
     info: AudioInfo = probe(source)
+    output_channels = request.channels if request.channels is not None else tuple(range(info.channels))
+    if any(channel >= info.channels for channel in output_channels):
+        raise ValueError("Render channel out of range for source.")
     fp_before = SourceFingerprint.from_path(source)
     if request.expected_fingerprint is not None and fp_before != request.expected_fingerprint:
         raise ValueError("Source WAV changed before render.")
@@ -675,8 +684,8 @@ def render(
     if SourceFingerprint.from_path(source) != fp_before:
         raise ValueError("Source WAV changed during render.")
 
-    treated_tuple = tuple(treated_channels)
-    residual_tuple = tuple(residual_channels)
+    treated_tuple = tuple(treated_channels[ch] for ch in output_channels)
+    residual_tuple = tuple(residual_channels[ch] for ch in output_channels)
 
     clipped_samples = 0
     quantized_outputs: dict[str, tuple[array, ...]] = {}
@@ -694,6 +703,16 @@ def render(
 
     output_paths_out: dict[str, Path] = {}
     output_hashes: dict[str, str] = {}
+    def _check_publication() -> None:
+        _check_cancelled()
+        if SourceFingerprint.from_path(source) != fp_before:
+            raise ValueError("Source WAV changed during render.")
+
+    def _checked_chunks(chunks: Iterable[bytes]) -> Iterable[bytes]:
+        for chunk in chunks:
+            _check_cancelled()
+            yield chunk
+
     if resolved_output_paths is not None:
         written_paths: list[Path] = []
         try:
@@ -704,10 +723,14 @@ def render(
                     quantized_outputs[out_name],
                     request.block_frames,
                 )
-                sha_hex = write_wav_atomic(dest_path, info.rate_hz, info.channels, chunks)
+                sha_hex = write_wav_atomic(
+                    dest_path, info.rate_hz, len(output_channels), _checked_chunks(chunks),
+                    before_publish=_check_publication,
+                )
                 written_paths.append(dest_path)
                 output_paths_out[out_name] = dest_path
                 output_hashes[out_name] = sha_hex
+            _check_publication()
         except BaseException:
             for path in written_paths:
                 try:
@@ -716,13 +739,16 @@ def render(
                     pass
             raise
 
+    else:
+        _check_publication()
+    # Publication is committed after the rollback-protected final check above.
     _emit(1.0)
 
     return RenderResult(
         source=source,
         span=span,
         rate_hz=info.rate_hz,
-        channels=info.channels,
+        channels=len(output_channels),
         frames=span.frames,
         duration_s=span.frames / info.rate_hz,
         output_paths=output_paths_out,

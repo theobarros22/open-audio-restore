@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from array import array
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -121,6 +122,7 @@ class ProjectPersistenceTests(unittest.TestCase):
             schema_version=PROJECT_SCHEMA_VERSION,
             source_path=str(wav_path),
             source_fingerprint=fp,
+            source_sha256=hashlib.sha256(wav_path.read_bytes()).hexdigest(),
             rate_hz=info.rate_hz,
             channels=info.channels,
             frames=info.frames,
@@ -157,6 +159,7 @@ class ProjectPersistenceTests(unittest.TestCase):
             schema_version=project.schema_version,
             source_path=project.source_path,
             source_fingerprint=project.source_fingerprint,
+            source_sha256=project.source_sha256,
             rate_hz=project.rate_hz,
             channels=project.channels,
             frames=project.frames,

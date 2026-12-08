@@ -1,7 +1,8 @@
 """Non-destructive undo/redo edit history with monotonic revision tracking."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 
 from oar.project import Project
 
@@ -31,22 +32,24 @@ class EditHistory:
         initial_project: Project,
         description: str = "Abrir projeto",
     ) -> None:
+        if not isinstance(initial_project, Project):
+            raise ValueError("project must be a Project instance.")
         initial_entry = HistoryEntry(
-            revision_id=1,
-            project=initial_project,
+            revision_id=initial_project.revision_id,
+            project=deepcopy(initial_project),
             description=description,
         )
         self._entries: list[HistoryEntry] = [initial_entry]
         self._cursor: int = 0
-        self._next_revision: int = 1
+        self._next_revision: int = initial_project.revision_id
 
     @property
     def current(self) -> HistoryEntry:
-        return self._entries[self._cursor]
+        return deepcopy(self._entries[self._cursor])
 
     @property
     def current_project(self) -> Project:
-        return self._entries[self._cursor].project
+        return self.current.project
 
     @property
     def revision_id(self) -> int:
@@ -70,17 +73,19 @@ class EditHistory:
 
     def commit(self, project: Project, description: str) -> HistoryEntry:
         """Record a new revision, invalidating any redo branch."""
+        if not isinstance(project, Project):
+            raise ValueError("project must be a Project instance.")
         next_revision = self._next_revision + 1
         entry = HistoryEntry(
             revision_id=next_revision,
-            project=project,
+            project=deepcopy(replace(project, revision_id=next_revision)),
             description=description,
         )
         self._entries = self._entries[: self._cursor + 1]
         self._entries.append(entry)
         self._cursor = len(self._entries) - 1
         self._next_revision = next_revision
-        return entry
+        return deepcopy(entry)
 
     def undo(self) -> HistoryEntry:
         """Move one step backward in history and return the new current entry."""

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,8 @@ class Project:
     renders: tuple[dict, ...] = ()
     markers: tuple[Marker, ...] = ()
     regions: tuple[Region, ...] = ()
+    revision_id: int = field(default=1, compare=False)
+    source_sha256: str | None = None
 
     def __post_init__(self) -> None:
         version = _validate_int(self.schema_version, "schema_version")
@@ -77,6 +80,14 @@ class Project:
         _validate_non_negative_int(self.rate_hz, "rate_hz")
         _validate_non_negative_int(self.channels, "channels")
         _validate_non_negative_int(self.frames, "frames")
+        if _validate_int(self.revision_id, "revision_id") <= 0:
+            raise ValueError("revision_id must be a positive integer.")
+        if self.source_sha256 is not None and (
+            not isinstance(self.source_sha256, str)
+            or len(self.source_sha256) != 64
+            or any(c not in '0123456789abcdef' for c in self.source_sha256)
+        ):
+            raise ValueError("source_sha256 must be a lowercase SHA-256 hash or None.")
         if not isinstance(self.selections, tuple) or any(
             not isinstance(span, SampleSpan) for span in self.selections
         ):
@@ -199,6 +210,8 @@ class Project:
         _assert_no_forbidden_export_keys(self.renders)
         return {
             "schema_version": self.schema_version,
+            "revision_id": self.revision_id,
+            "source_sha256": self.source_sha256,
             "source_path": self.source_path,
             "source_fingerprint": {
                 "path": self.source_fingerprint.path,
@@ -323,6 +336,8 @@ class Project:
             renders=tuple(raw_renders),
             markers=markers,
             regions=regions,
+            revision_id=data.get("revision_id", 1),
+            source_sha256=data.get("source_sha256"),
         )
 
 
@@ -390,6 +405,8 @@ def resolve_project_source(
         if fp != project.source_fingerprint:
             raise ValueError("Source WAV changed on disk since project was saved.")
     else:
+        if project.source_sha256 is None:
+            raise ValueError("Cannot relink legacy project without a verified source hash.")
         if (fp.size, info.rate_hz, info.channels, info.frames) != (
             project.source_fingerprint.size,
             project.rate_hz,
@@ -399,5 +416,13 @@ def resolve_project_source(
             raise ValueError(
                 "Relinked WAV does not match project source fingerprint/format."
             )
+
+    if project.source_sha256 is not None:
+        with target.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if digest != project.source_sha256:
+            raise ValueError("Source WAV hash does not match project source.")
+        if SourceFingerprint.from_path(target) != fp:
+            raise ValueError("Source WAV changed during hash verification.")
 
     return target.resolve()
