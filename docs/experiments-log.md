@@ -33,3 +33,13 @@ Este documento registra aprendizados reais, acertos, erros evitados e decisões 
 - **v3a (`banda_equilibrada`):** voz `-5 dB` + banda `+9 dB` com EQ de corpo (`100 Hz`), recorte complementar na região vocal (`2,5 kHz -1,5 dB`) e compressão suave.
 - **v3b (`banda_cheia`):** voz `-6 dB` + banda `+11 dB` com mais corpo/cola dinâmica para instrumentos bem presentes.
 - **v3c (`banda_palco_estereo`):** mesmo equilíbrio do `v3b`, mantendo a voz firme no centro e aplicando abertura estéreo discreta (`11 ms` + EQ complementar + ambiência curta) apenas na banda para simular palco ao vivo.
+- **Avaliação auditiva (`v3`):** **reprovada** — o modelo `UVR-MDX-NET-Inst_HQ_3.onnx` deixou vazamento vocal no instrumental com `-17,66 dB` de diferença; ao amplificar `+9` a `+11 dB` na banda, o vazamento vocal distorcido subiu junto.
+
+### Iteração `v4` — Separação em 2 trilhas independentes com BS-RoFormer (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`)
+- **Estratégia:** separar com modelo de maior isolamento vocal (**BS-RoFormer**, SDR `12,98 dB`), tratar **Trilha 1 (Só Voz limpa)** e **Trilha 2 (Só Banda sem voz)** de forma totalmente independente (permitindo audição isolada de cada trilha antes de mixar) e somar uma **Trilha 3 (Mix natural)** sem efeitos artificiais.
+- **Desempenho medido em CPU (30 s, 44,1 kHz):** `~6 min` (`28,8 s`/bloco × 12 blocos) vs. `20 s` no MDX-Net — trade-off importante para o motor P5 (suporte futuro a GPU/DirectML/CUDA reduz esse tempo em ~15–20x).
+- **Saídas geradas (todas com `0` amostras clipadas):**
+  - Stem bruto BS-RoFormer: Voz `-10,14 dBFS` vs. Banda `-27,65 dBFS` (`17,51 dB` de diferença).
+  - Trilha 1 (Só Voz limpa): pico `-3,23 dBFS`, RMS `-15,85 dBFS`, `0` clips.
+  - Trilha 2 (Só Banda limpa): pico `-1,01 dBFS`, RMS `-10,86 dBFS`, `0` clips.
+  - Trilha 3 (Mix natural): pico `-1,01 dBFS`, RMS `-10,56 dBFS`, `0` clips.
