@@ -18,7 +18,7 @@ Um restaurador de áudio **local, gratuito, código aberto e não destrutivo par
 
 ## Instale e conheça o Studio
 
-[Veja as ferramentas em português, inglês e chinês](docs/ferramentas-studio-trilingue.md)
+[Veja as ferramentas em português, inglês e chinês](docs/ferramentas-studio-trilingue.md) · [Comparação visual com Open Capture](docs/open-capture.md)
 
 [**Baixar instalador Windows x64 — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [Notas e verificação SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
 
