@@ -300,7 +300,11 @@ def _compute_peak_tile(
 
 
 class WaveformCache:
-    """Memory-bounded LRU cache for fixed-grid min/max waveform peak tiles."""
+    """Memory-bounded LRU cache for fixed-grid min/max waveform peak tiles.
+
+    Instances are not thread-safe. Callers sharing an instance across threads
+    must serialize every operation, including invalidation and clearing.
+    """
 
     def __init__(
         self,
@@ -323,6 +327,13 @@ class WaveformCache:
         self._hits = 0
         self._misses = 0
         self._current_bytes = 0
+        # ponytail: fixed 1/8 edge reservation caps tile capacity at 7/8;
+        # switch to a shared LRU if measured workloads need dynamic allocation.
+        self._edge_limit = max_bytes // 8
+        self._edge_bytes = 0
+        self._edges: OrderedDict[
+            tuple[SourceFingerprint, int, int, int], tuple[int, int, int]
+        ] = OrderedDict()
 
     @property
     def max_bytes(self) -> int:
@@ -346,7 +357,7 @@ class WaveformCache:
 
     @property
     def current_bytes(self) -> int:
-        return self._current_bytes
+        return self._current_bytes + self._edge_bytes
 
     @property
     def entry_count(self) -> int:
@@ -357,7 +368,10 @@ class WaveformCache:
         for key in stale_keys:
             tile = self._entries.pop(key)
             self._current_bytes -= tile.nbytes
-        return len(stale_keys)
+        stale_edges = [key for key in self._edges if key[0].path == resolved_path]
+        for key in stale_edges:
+            self._edge_bytes -= self._edges.pop(key)[2]
+        return len(stale_keys) + len(stale_edges)
 
     def _check_fingerprint(self, path: Path | str) -> SourceFingerprint:
         fp = SourceFingerprint.from_path(path)
@@ -379,6 +393,23 @@ class WaveformCache:
         self._entries.clear()
         self._path_fingerprints.clear()
         self._current_bytes = 0
+        self._edges.clear()
+        self._edge_bytes = 0
+
+    def _store_edge(self, key, low: int, high: int) -> None:
+        # Count shared objects again and allow for OrderedDict entry overhead.
+        size = (sys.getsizeof(key) + sum(sys.getsizeof(item) for item in key)
+                + sys.getsizeof(key[0].path) + sys.getsizeof(key[0].__dict__)
+                + sys.getsizeof((low, high, 0))
+                + sys.getsizeof(low) + sys.getsizeof(high) + sys.getsizeof(0) + 128)
+        if size > self._edge_limit:
+            return
+        if key in self._edges:
+            self._edge_bytes -= self._edges.pop(key)[2]
+        while self._edges and self._edge_bytes + size > self._edge_limit:
+            self._edge_bytes -= self._edges.popitem(last=False)[1][2]
+        self._edges[key] = (low, high, size)
+        self._edge_bytes += size
 
     def get_or_compute_tile(
         self,
@@ -433,8 +464,9 @@ class WaveformCache:
         self._misses += 1
 
         tile_bytes = tile.nbytes
-        if tile_bytes <= self._max_bytes:
-            while self._entries and self._current_bytes + tile_bytes > self._max_bytes:
+        tile_limit = self._max_bytes - self._edge_limit
+        if tile_bytes <= tile_limit:
+            while self._entries and self._current_bytes + tile_bytes > tile_limit:
                 _, evicted = self._entries.popitem(last=False)
                 self._current_bytes -= evicted.nbytes
             self._entries[key] = tile
@@ -553,20 +585,39 @@ class WaveformCache:
             col_min[x] = c_min
             col_max[x] = c_max
 
+        pending_edges = []
         for fragments in edge_fragments.values():
             _check_cancelled(is_cancelled)
-            edge_span = SampleSpan(min(lo for lo, _, _ in fragments),
-                                   max(hi for _, hi, _ in fragments))
+            missing = []
+            for lo, hi, x in fragments:
+                key = (fingerprint, channel, lo, hi)
+                cached = self._edges.get(key)
+                if cached is None:
+                    missing.append((lo, hi, x, key))
+                else:
+                    self._edges.move_to_end(key)
+                    col_min[x] = min(col_min[x], cached[0])
+                    col_max[x] = max(col_max[x], cached[1])
+            if not missing:
+                continue
+            edge_min = [_SENTINEL_MIN] * len(missing)
+            edge_max = [_SENTINEL_MAX] * len(missing)
+            edge_span = SampleSpan(min(lo for lo, _, _, _ in missing),
+                                   max(hi for _, hi, _, _ in missing))
             for block in read_blocks(path, span=edge_span, block_frames=self._block_frames):
                 _check_cancelled(is_cancelled)
                 samples = _extract_channel_pcm16(block.pcm16, channel, audio_info.channels)
-                for lo, hi, x in fragments:
+                for index, (lo, hi, x, key) in enumerate(missing):
                     start = max(lo, block.start_frame) - block.start_frame
                     end = min(hi, block.start_frame + block.frames) - block.start_frame
                     if start < end:
                         values = samples[start:end]
-                        col_min[x] = min(col_min[x], min(values))
-                        col_max[x] = max(col_max[x], max(values))
+                        edge_min[index] = min(edge_min[index], min(values))
+                        edge_max[index] = max(edge_max[index], max(values))
+            for index, (_, _, x, key) in enumerate(missing):
+                col_min[x] = min(col_min[x], edge_min[index])
+                col_max[x] = max(col_max[x], edge_max[index])
+                pending_edges.append((key, edge_min[index], edge_max[index]))
 
         if span_frames < width:
             _fill_high_magnification_gaps(col_min, col_max)
@@ -575,6 +626,8 @@ class WaveformCache:
         if SourceFingerprint.from_path(path) != fingerprint:
             self.invalidate_path(path)
             raise ValueError("Source WAV changed during waveform computation.")
+        for key, low, high in pending_edges:
+            self._store_edge(key, low, high)
         return WaveformView(
             channel=channel,
             span=span,

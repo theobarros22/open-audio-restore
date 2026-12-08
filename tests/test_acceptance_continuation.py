@@ -113,6 +113,34 @@ class WaveformContinuationTests(unittest.TestCase):
             self.assertEqual(cached.mins, exact.mins)
             self.assertEqual(cached.maxs, exact.maxs)
 
+    def test_repeated_unaligned_view_reuses_exact_edges_without_audio_reads(self):
+        cache = waveform.WaveformCache(block_frames=17)
+        span = SampleSpan(3, 127)
+        first = cache.render_view(self.path, 0, span, 3)
+        with mock.patch.object(waveform, 'read_blocks', wraps=waveform.read_blocks) as reader:
+            second = cache.render_view(self.path, 0, span, 3)
+        self.assertEqual(reader.call_count, 0)
+        self.assertEqual((first.mins, first.maxs), (second.mins, second.maxs))
+        self.assertLessEqual(cache.current_bytes, cache.max_bytes)
+
+    def test_edge_summaries_follow_source_invalidation_clear_and_quota(self):
+        cache = waveform.WaveformCache(max_bytes=64 * 1024, block_frames=17)
+        span = SampleSpan(3, 127)
+        cache.render_view(self.path, 0, span, 3)
+        self.write_source(2000)
+        self.mutate_timestamp()
+        fresh = cache.render_view(self.path, 0, span, 3)
+        self.assertEqual(fresh.mins, (2000,) * 3)
+        self.assertEqual(fresh.maxs, (2000,) * 3)
+        for start in range(20):
+            cache.render_view(self.path, 0, SampleSpan(start, start + 100), 3)
+            self.assertLessEqual(cache.current_bytes, cache.max_bytes)
+        cache.invalidate_path(self.path)
+        self.assertEqual(cache.current_bytes, 0)
+        cache.render_view(self.path, 0, span, 3)
+        cache.clear()
+        self.assertEqual(cache.current_bytes, 0)
+
 
 if __name__ == '__main__':
     unittest.main()
