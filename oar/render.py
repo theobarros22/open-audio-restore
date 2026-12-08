@@ -24,6 +24,7 @@ from oar.spectral import SourceFingerprint, StftConfig
 from oar.timeline import AudioInfo, FrequencyBand, SampleSpan
 
 _VALID_OUTPUTS = frozenset({"treated", "residual"})
+DEFAULT_RENDER_MEMORY_BUDGET = 512 * 1024 * 1024
 
 
 class RenderCancelled(Exception):
@@ -206,6 +207,7 @@ class RenderRequest:
     expected_fingerprint: SourceFingerprint | None = None
     block_frames: int = DEFAULT_BLOCK_FRAMES
     channels: tuple[int, ...] | None = None
+    max_working_bytes: int = DEFAULT_RENDER_MEMORY_BUDGET
 
     def __post_init__(self) -> None:
         if isinstance(self.source, str):
@@ -234,6 +236,9 @@ class RenderRequest:
         block_f = _validate_int(self.block_frames, "block_frames")
         if block_f <= 0:
             raise ValueError("block_frames must be a positive integer.")
+        budget = _validate_int(self.max_working_bytes, "max_working_bytes")
+        if budget <= 0:
+            raise ValueError("max_working_bytes must be a positive integer.")
 
 
 @dataclass(frozen=True)
@@ -521,6 +526,19 @@ def render(
     ctx_start = max(0, ((span.start_frame - size) // hop) * hop)
     ctx_end = min(info.frames, span.end_frame + size)
     n_ctx = ctx_end - ctx_start
+
+    # This conservative estimate protects against unbounded whole-span arrays;
+    # it is not an OS-enforced RSS limit or a substitute for streaming DSP.
+    array_bytes = (n_ctx * (2 * info.channels + 16)
+                   + span.frames * (16 * info.channels + 2 * len(output_channels) * len(request.outputs)))
+    fft_bytes = size * (512 + 64 * len(request.operations))
+    block_bytes = request.block_frames * info.channels * 8
+    estimated_bytes = 2 * (array_bytes + fft_bytes + block_bytes) + 1024 * 1024
+    if estimated_bytes > request.max_working_bytes:
+        raise ValueError(
+            f"Estimated render memory {estimated_bytes} bytes exceeds memory budget "
+            f"{request.max_working_bytes} bytes; select a shorter interval."
+        )
 
     channel_samples = [array("h") for _ in range(info.channels)]
     needs_swap = sys.byteorder != "little"
