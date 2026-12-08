@@ -54,6 +54,10 @@
 
 ---
 
-## Lição Crítica de Sincronia Áudio × Vídeo (Render por Segmentos)
-- **Bug identificado em produção (*Show Campo de São Bento*, 281 segmentos):** mesmo com o áudio master 100% cravado (`0,0 ms` em `05:00`, `17:30`, `30:00`, `50:00`, `70:00`), cortar segmentos de vídeo com `-t` em segundos decimais e juntar com `ffmpeg concat` acumula arredondamentos de frame (`±1 frame` por corte × 281 cortes = segundos de deriva labial).
-- **Regra obrigatória:** quantizar toda fronteira de corte para **números inteiros exatos de frames** (`f_a = round(t_a * fps)`, `f_b = round(t_b * fps)`) e renderizar cada segmento com **`-frames:v (f_b - f_a)`** exato, garantindo que o quadro `N` caia sempre em `N / fps` do início ao fim.
+## Lições Críticas de Auditoria — Sincronia Áudio × Vídeo e `GCC-PHAT` Janelado
+1. **Deriva de `-3,60 s` + repetição de cena em `ffmpeg concat` (281 segmentos):**
+   - *Medição real:* cortar segmentos com `-ss` antes de `-i` (keyframe seek) e `-t` decimal acumulou `+86 frames` extras (`-0,20 s` aos `02:30` → **`-3,60 s`** aos `72:00`) e deslocou entradas de câmera em 1–3 s.
+   - *Regra obrigatória:* dual-seek exato (`-ss pre -i arq -ss fino`), fronteiras quantizadas em frames inteiros (`f_a`, `f_b`), **`-frames:v (f_b - f_a)`** verificado por segmento e auditoria visual pós-render (`<= 1 frame`).
+2. **Pico artificial de borda (`±3,4 s`) em `GCC-PHAT` com `filtfilt`:**
+   - *Causa:* aplicar `filtfilt` na janela de referência sem apodização (Hann) e sem cortar (`trim`) as pontas de ambos os sinais cria um transiente de borda que domina a normalização `PHAT`, travando o lag nos extremos da janela (`±margin`).
+   - *Regra obrigatória:* janela Hann + `trim` simétrico de `0,5 s` em `ref` e `sig`, rejeição de picos na borda da janela e **validação cruzada em 2 janelas independentes do mesmo clipe (`acordo <= 15 ms`)**.
