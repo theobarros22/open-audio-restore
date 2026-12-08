@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "open-audio-restore"
-version = "0.2.0-dev"
+version = "0.2.0b1"
 description = "Local, non-destructive Windows audio restoration tool for speech cleaning and spectral editing; 2-stem separation under development."
 readme = "README.md"
 license = { file = "LICENSE" }

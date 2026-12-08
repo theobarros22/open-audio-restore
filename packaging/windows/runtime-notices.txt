@@ -1,0 +1,10 @@
+Open Audio Restore Windows package
+
+Open Audio Restore is distributed under the MIT license in LICENSE.txt.
+The bundled CPython distribution includes its license in PYTHON-LICENSE.txt.
+Tcl/Tk runtime files are distributed with CPython. See PYTHON-LICENSE.txt,
+TCL-LICENSE.txt and TK-LICENSE.txt for their notices. The executable is bundled with
+PyInstaller under its bootloader distribution exception:
+https://pyinstaller.org/en/stable/license.html
+
+FFmpeg and optional AI runtimes and model weights are separate from this package.

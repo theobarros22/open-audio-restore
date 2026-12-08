@@ -2,6 +2,8 @@
 
 ![Conceptual illustration of open-audio-restore and its audio tools](docs/assets/open-audio-restore.webp)
 
+[Download the Windows x64 Studio installer](https://github.com/theobarros22/open-audio-restore/releases) · [Installation and build guide](docs/windows-installation.md#install-on-windows)
+
 *The interface and code in this illustration are conceptual; “zero latency” is not a product guarantee.*
 
 [English](README.en.md) · [Português](README.md) · [简体中文](README.zh-CN.md) · [Capabilities](docs/capabilities.en.md) · [Contributing](CONTRIBUTING.md)

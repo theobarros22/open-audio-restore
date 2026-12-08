@@ -2,6 +2,8 @@
 
 [English](README.en.md) · [Português](README.md) · [简体中文](README.zh-CN.md)
 
+[下载 Windows x64 Studio 安装程序](https://github.com/theobarros22/open-audio-restore/releases) · [安装与构建指南](docs/windows-installation.md#在-windows-上安装)
+
 ![open-audio-restore 音频工具概念图](docs/assets/open-audio-restore.webp)
 
 *这是概念插图；界面、代码片段和“zero latency”不代表软件的实际行为或性能保证。*
