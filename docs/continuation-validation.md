@@ -54,3 +54,10 @@ O backend de voz e render clássico agora tratam cancelamento, mudança de fonte
 Cache de bordas com índice min/max em blocos de 64 frames: commit 4c5c58c. Em 30 pans distintos, dois canais, 512 colunas e zoom 1/16 de WAV sintético de 60 min, mediana 71,49 ms e p95 101,24 ms; overview frio 9,48 s, pico do processo 59,52 MiB. SHA original preservado. Benchmark motor, não UI; unidade J não confirmada SSD e dados sintéticos constantes. PCM de borda permanece em RAM até evicção/clear; quota não inclui todo overhead transitório. Log local test-output/pan-g2-index/pan-distinct-60min.json.
 
 Suíte integrada: 142 testes aprovados em 54,708 s, test-output/g2-final/suite.log, incluindo stems com runner simulado ainda não integrado em commit. O Studio exibiu combos readonly com contraste inadequado; correção e teste Tk de contraste commit e7421cc. Inspeção visual de gestos foi interrompida por atividade do usuário; smoke Tk anterior cobriu fluxo com janela oculta. Artigo Hollyland e imagens: commit 56e294d; figuras conceituais têm legendas esclarecendo limites das afirmações.
+
+
+## Continuação G1/G2 — orçamento e instalação
+
+O render clássico passou a estimar memória antes de ler o trecho: limite padrão configurável de 512 MiB. O WAV sintético de 60 minutos foi rejeitado antes de leitura/publicação; esta proteção não substitui streaming nem impõe teto de RSS. Commit 93f6a6f; testes unitários e reconstrução aprovados.
+
+A suíte integrada no checkout de trabalho executou 149 testes em 64,492 s, com um teste de empacotamento pulado por ausência de setuptools no Python 3.14. O teste de wheel foi executado separadamente com Python 3.13/setuptools 83: construiu e instalou offline e executou CLI/import Studio fora do checkout. A correção de pyproject e os testes de stems ainda pertencem ao conjunto não rastreado em revisão; não indicam release nem inferência real. Stems simulados passaram 14 testes de rollback/cancelamento; modelos, licenças e hashes reais ainda precisam de validação. Logs: test-output/g3-integration e test-output/g1-stems.
