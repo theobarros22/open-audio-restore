@@ -1,0 +1,54 @@
+name: Clean Windows installer validation
+on:
+  push:
+    branches: ["codex/windows-installer-validation"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Download and verify published installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1'
+          $name = 'OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe'
+          New-Item -ItemType Directory -Path evidence -Force | Out-Null
+          Invoke-WebRequest "$base/$name" -OutFile "evidence/$name"
+          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile 'evidence/SHA256SUMS.txt'
+          $expected = (Get-Content 'evidence/SHA256SUMS.txt').Split(' ')[0]
+          $actual = (Get-FileHash "evidence/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expected -cne $actual) { throw 'Installer checksum mismatch.' }
+          Get-ComputerInfo | Select-Object WindowsProductName,WindowsVersion,OsBuildNumber | Out-File evidence/windows.txt
+      - name: Install, launch and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = (Resolve-Path evidence).Path
+          $installer = Join-Path $evidence 'OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe'
+          $destination = Join-Path $env:LOCALAPPDATA 'Programs/Open Audio Restore'
+          if (Test-Path $destination) { throw 'Installation already exists on runner.' }
+          $result = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', "/LOG=$evidence/install.log") -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Installation failed: $($result.ExitCode)" }
+          $executable = Join-Path $destination 'OpenAudioRestore.exe'
+          if (!(Test-Path $executable)) { throw 'Studio executable missing.' }
+          $app = Start-Process -FilePath $executable -WorkingDirectory $destination -PassThru
+          Start-Sleep -Seconds 15
+          $app.Refresh()
+          if ($app.HasExited) { throw "Studio exited on startup: $($app.ExitCode)" }
+          "Studio running after 15 seconds, PID $($app.Id)" | Out-File "$evidence/launch.txt"
+          Stop-Process -Id $app.Id
+          $uninstaller = Join-Path $destination 'unins000.exe'
+          $result = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$evidence/uninstall.log") -Wait -PassThru
+          if ($result.ExitCode -ne 0 -or (Test-Path $executable)) { throw 'Uninstallation failed.' }
+      - name: Upload validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-windows-installer-evidence
+          path: |
+            evidence/*.log
+            evidence/*.txt
