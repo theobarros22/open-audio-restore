@@ -47,3 +47,10 @@ G1: projeto limita JSON e bloqueia caminhos perigosos e fontes remotas ou links 
 A tentativa de manter um único handle do WAV reduziu aberturas no teste unitário, mas não demonstrou melhora: p95 de 731 ms em 30 pans distintos naquela execução. Foi revertida. Uma hierarquia compacta de min/max por canal, com folhas de 256 frames e leitura exata das bordas, é candidata a investigar no G2; demanda varredura inicial, orçamento de cache e testes de invalidação e cancelamento. Nenhuma estimativa comprova atingir 150 ms.
 
 O backend de voz e render clássico agora tratam cancelamento, mudança de fonte e exceção no callback final dentro do rollback de publicação (commit 534cfb2). Suíte integrada final: 131 testes em 127,548 s, log test-output/integration-g1/suite-final.log. Esta evidência não cobre a implementação concorrente de stems como inferência real nem substitui ensaio auditivo.
+
+
+## G2 — Pan, Studio e documentação Hollyland
+
+Cache de bordas com índice min/max em blocos de 64 frames: commit 4c5c58c. Em 30 pans distintos, dois canais, 512 colunas e zoom 1/16 de WAV sintético de 60 min, mediana 71,49 ms e p95 101,24 ms; overview frio 9,48 s, pico do processo 59,52 MiB. SHA original preservado. Benchmark motor, não UI; unidade J não confirmada SSD e dados sintéticos constantes. PCM de borda permanece em RAM até evicção/clear; quota não inclui todo overhead transitório. Log local test-output/pan-g2-index/pan-distinct-60min.json.
+
+Suíte integrada: 142 testes aprovados em 54,708 s, test-output/g2-final/suite.log, incluindo stems com runner simulado ainda não integrado em commit. O Studio exibiu combos readonly com contraste inadequado; correção e teste Tk de contraste commit e7421cc. Inspeção visual de gestos foi interrompida por atividade do usuário; smoke Tk anterior cobriu fluxo com janela oculta. Artigo Hollyland e imagens: commit 56e294d; figuras conceituais têm legendas esclarecendo limites das afirmações.
