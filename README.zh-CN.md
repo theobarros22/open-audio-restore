@@ -14,6 +14,24 @@ Hollyland 多机位录音文章：[Português](docs/gravacao-multicamera-hollyla
 
 open-audio-restore 是面向 Windows 的免费、开源、本地非破坏性音频工具，旨在改善语音清晰度、编辑频谱区域和处理问题录音；声音与乐器的平衡是后续目标。处理在本机进行，保留原始文件。
 
+## 下载并了解 Studio
+
+[**下载 Windows x64 安装程序 — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [发布说明与 SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
+
+运行安装程序，然后从「开始」菜单打开 **Open Audio Restore**。安装包包含 Python。此未签名测试版已在开发机上测试，尚未在全新 Windows 环境中验证。[安装指南](docs/windows-installation.md#在-windows-上安装)。
+
+![已安装的 Studio，显示立体声概览、频谱图和处理面板](docs/assets/windows-beta-zh-CN.jpg)
+
+*Studio 打开合成立体声 WAV。上方是概览，下方是频谱图，右侧是处理面板。*
+
+- **概览、频谱图和波形**支持查看音频、缩放和平移。
+- **选区与处理**支持噪声样本降噪和按频率范围应用频谱掩码。
+- **区域、标记和试听控件**用于整理项目片段并比较原始、处理后和残差音频。
+- **项目与历史**支持保存、重新打开、撤销、重做以及导出新 WAV。
+- **语言**菜单可切换葡萄牙语、英语和简体中文。
+
+[葡萄牙语截图](docs/assets/windows-beta-pt-BR.jpg) · [英语截图](docs/assets/windows-beta-en.jpg)
+
 ## 项目目标
 
 真实录音可能包含持续噪声、窄带干扰、削波、声道问题或过于突出的声音。本项目使用 Python 和可选的本地 AI，力求让每一步均可试听、测量和比较，包括 `原始 − 处理后` 的残差。

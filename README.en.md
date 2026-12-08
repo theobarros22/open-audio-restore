@@ -12,6 +12,24 @@ See also [Multicamera recording with Hollyland microphones](docs/recording-multi
 
 open-audio-restore is a free, open-source, non-destructive Windows audio restoration project. Its goal is to make speech clearer, inspect and edit spectral regions, and eventually help rebalance vocal and instrumental material. Processing runs locally and preserves the original recording.
 
+## Download and explore Studio
+
+[**Download Windows x64 installer — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [Release notes and SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
+
+Run the installer and open **Open Audio Restore** from the Start menu. Python is included. This unsigned beta was tested on the development host and has not yet been tested on a clean Windows installation. [Installation guide](docs/windows-installation.md#install-on-windows).
+
+![Installed Studio with stereo overview, spectrogram and processing panel](docs/assets/windows-beta-en.jpg)
+
+*The installed Studio with a synthetic stereo WAV. The overview sits above the spectrogram and the processing panel is on the right.*
+
+- **Overview, spectrogram and waveform** let you inspect the audio and navigate with zoom and pan.
+- **Selection and processing** provide profile noise reduction and spectral masking for a selected range.
+- **Regions, markers and listening controls** organize portions of a project and let you compare the original, processed audio and residual.
+- **Projects and history** support saving, reopening, undo, redo and exporting a new WAV.
+- **Language** switches the interface between Portuguese, English and Simplified Chinese.
+
+[Portuguese screenshot](docs/assets/windows-beta-pt-BR.jpg) · [Simplified Chinese screenshot](docs/assets/windows-beta-zh-CN.jpg)
+
 ## What we are building
 
 Real recordings can contain background noise, narrow hums, clipped voice, faint instruments or channels that require separate treatment. The project aims to make each processing step audible, measurable and comparable, including listening to the removed residual.

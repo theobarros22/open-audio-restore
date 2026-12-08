@@ -16,6 +16,30 @@ Um restaurador de áudio **local, gratuito, código aberto e não destrutivo par
 
 ---
 
+## Instale e conheça o Studio
+
+[**Baixar instalador Windows x64 — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [Notas e verificação SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
+
+Execute o instalador e abra **Open Audio Restore** no menu Iniciar. O pacote inclui Python. A versão beta foi testada na máquina de desenvolvimento e ainda não foi validada em um Windows limpo. O instalador não possui assinatura digital. [Guia de instalação](docs/windows-installation.md#instalar).
+
+![Studio instalado com visão geral estéreo, espectrograma e painel de tratamento em português](docs/assets/windows-beta-pt-BR.jpg)
+
+*Studio em português com um WAV sintético estéreo aberto. A visão geral fica acima do espectrograma e o painel de tratamento aparece à direita.*
+
+- **Visão geral, espectrograma e waveform** ajudam a localizar trechos e navegar pelo áudio com zoom e pan.
+- **Seleção e tratamento** permitem escolher um trecho, reduzir ruído por perfil e aplicar uma máscara espectral por faixa de frequência.
+- **Regiões e marcadores** organizam pontos e trechos do projeto. Os controles de escuta permitem comparar o áudio original, o resultado e o resíduo.
+- **Projetos e histórico** permitem salvar e reabrir projetos, desfazer ou refazer edições e exportar para um novo WAV.
+- **Idioma** alterna os menus entre português, inglês e chinês simplificado.
+
+![Studio instalado exibindo os menus em inglês](docs/assets/windows-beta-en.jpg)
+
+*Interface em inglês com o mesmo arquivo de teste.*
+
+![Studio instalado exibindo os menus em chinês simplificado](docs/assets/windows-beta-zh-CN.jpg)
+
+*Interface em chinês simplificado com o mesmo arquivo de teste.*
+
 ## Nossa intenção e o que estamos construindo
 
 Gravações reais quase sempre chegam com problemas difíceis: ruído de fundo constante, zumbidos em frequências específicas, **voz muito alta e estourando (*clipping*) enquanto os instrumentos ficam baixos**, ou canais estéreo que precisam ser tratados separadamente.
@@ -49,13 +73,13 @@ Todo o motor central vive em `oar/` usando apenas a **biblioteca padrão do Pyth
 
 ## Como usar
 
-Execute na raiz do repositório com **Python 3.12+** (e **FFmpeg** no `PATH` apenas para `audio.py spectrum`).
+Para executar a partir do código-fonte, use **Python 3.12+** na raiz do repositório (e **FFmpeg** no `PATH` apenas para `audio.py spectrum`).
 
 ### Interface Windows (Studio)
 
 Use **Idioma**, no cabeçalho, para alternar entre **Português**, **English** e **简体中文**. Veja a nova bancada de edição no [guia visual do Studio](DESIGN.md).
 
-![Nova interface do Studio com forma de onda e ferramentas de tratamento](docs/assets/studio-en.jpg)
+![Studio instalado em português](docs/assets/windows-beta-pt-BR.jpg)
 
 Abra **Abrir Studio.cmd** ou execute:
 
@@ -96,7 +120,7 @@ python -m benchmarks.run --out test-output/bench-local
 | **P1** | Leitura por blocos, `split` bit-exato, espectrograma + visão geral min/max navegável | Concluído |
 | **P2** | Perfil por canal, máscara tempo-frequência, resíduo, projetos `.oar.json`, regiões e undo/redo | Concluído |
 | **P3** | IA local para fala (manifesto SHA-256, adaptador, fallback clássico) + avaliação DeepFilterNet / DPDFNet2 | Fundação concluída · avaliação de pesos aberta |
-| **P4** | Build portátil Windows, CI automatizado, `THIRD-PARTY-NOTICES` e release beta | Planejado |
+| **P4** | Build Windows, CI, avisos de terceiros e release beta | Beta publicada; validação em Windows limpo pendente |
 | **P5** | Separação voz musical + acompanhamento (2 stems), *de-clipping* de voz estourada e remix equilibrado | Próximo foco prático |
 
 O plano completo de engenharia está documentado em [docs/superpowers/plans/2026-12-07-open-audio-restore.md](docs/superpowers/plans/2026-12-07-open-audio-restore.md).
