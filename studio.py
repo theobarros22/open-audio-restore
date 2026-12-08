@@ -2292,7 +2292,7 @@ class Studio:
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="studio-", dir=ROOT) as workspace:
+    with tempfile.TemporaryDirectory(prefix="studio-") as workspace:
         window = tk.Tk()
         Studio(window, workspace)
         window.mainloop()

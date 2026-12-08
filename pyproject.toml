@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-audio-restore"
+version = "0.2.0-dev"
+description = "Local, non-destructive Windows audio restoration tool for speech cleaning and spectral editing; 2-stem separation under development."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+ai = [
+    "numpy>=2.0",
+    "onnxruntime>=1.19",
+]
+stems = [
+    "audio-separator[cpu]>=0.49",
+    "audioread>=3.1",
+]
+
+[project.scripts]
+oar-cli = "audio:main"
+oar-studio = "studio:main"
+
+[tool.setuptools]
+py-modules = ["audio", "studio"]
+
+[tool.setuptools.packages.find]
+include = ["oar*", "benchmarks*"]
