@@ -543,6 +543,17 @@ class VoiceModelAdapter:
 
         output_paths_out: dict[str, Path] = {}
         output_hashes: dict[str, str] = {}
+
+        def check_publication() -> None:
+            _check_cancelled()
+            if SourceFingerprint.from_path(source_path) != fp_before:
+                raise ValueError("Source WAV changed during voice processing.")
+
+        def checked_chunks(chunks):
+            for chunk in chunks:
+                _check_cancelled()
+                yield chunk
+
         if resolved_outputs:
             clipped_total = 0
             written_paths: list[Path] = []
@@ -553,10 +564,15 @@ class VoiceModelAdapter:
                     pcm_channels, clipped = _quantize_normalized_channels(ch_data)
                     clipped_total += clipped
                     chunks = _iter_interleaved_pcm16_chunks(pcm_channels, DEFAULT_BLOCK_FRAMES)
-                    sha_hex = write_wav_atomic(dest_path, info.rate_hz, out_channels, chunks)
+                    sha_hex = write_wav_atomic(
+                        dest_path, info.rate_hz, out_channels, checked_chunks(chunks),
+                        before_publish=check_publication,
+                    )
                     written_paths.append(dest_path)
                     output_paths_out[out_name] = dest_path
                     output_hashes[out_name] = sha_hex
+                _emit("voice_model", 1.0)
+                check_publication()
             except BaseException:
                 for path in written_paths:
                     try:
@@ -568,8 +584,9 @@ class VoiceModelAdapter:
                 warnings_list.append(
                     f"Clipped {clipped_total} sample(s) during 16-bit PCM quantization."
                 )
-
-        _emit("voice_model", 1.0)
+        else:
+            _emit("voice_model", 1.0)
+            check_publication()
 
         return VoiceProcessResult(
             source=source_path,

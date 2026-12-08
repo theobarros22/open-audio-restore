@@ -730,6 +730,7 @@ def render(
                 written_paths.append(dest_path)
                 output_paths_out[out_name] = dest_path
                 output_hashes[out_name] = sha_hex
+            _emit(1.0)
             _check_publication()
         except BaseException:
             for path in written_paths:
@@ -740,9 +741,8 @@ def render(
             raise
 
     else:
+        _emit(1.0)
         _check_publication()
-    # Publication is committed after the rollback-protected final check above.
-    _emit(1.0)
 
     return RenderResult(
         source=source,
