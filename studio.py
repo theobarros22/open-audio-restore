@@ -287,6 +287,11 @@ class Studio:
             foreground="#d9e7eb",
             arrowcolor="#d9e7eb",
         )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#182430")],
+            foreground=[("readonly", "#d9e7eb")],
+        )
 
         frame = ttk.Frame(window, padding=(18, 10))
         frame.pack(fill="both", expand=True)
