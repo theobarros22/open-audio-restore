@@ -61,3 +61,12 @@ Suíte integrada: 142 testes aprovados em 54,708 s, test-output/g2-final/suite.l
 O render clássico passou a estimar memória antes de ler o trecho: limite padrão configurável de 512 MiB. O WAV sintético de 60 minutos foi rejeitado antes de leitura/publicação; esta proteção não substitui streaming nem impõe teto de RSS. Commit 93f6a6f; testes unitários e reconstrução aprovados.
 
 A suíte integrada no checkout de trabalho executou 149 testes em 64,492 s, com um teste de empacotamento pulado por ausência de setuptools no Python 3.14. O teste de wheel foi executado separadamente com Python 3.13/setuptools 83: construiu e instalou offline e executou CLI/import Studio fora do checkout. A correção de pyproject e os testes de stems ainda pertencem ao conjunto não rastreado em revisão; não indicam release nem inferência real. Stems simulados passaram 14 testes de rollback/cancelamento; modelos, licenças e hashes reais ainda precisam de validação. Logs: test-output/g3-integration e test-output/g1-stems.
+
+
+## Continuação — streaming, stems e pacote
+
+O commit bc849f9 adiciona leitura por blocos para exportação sem efeitos quando o orçamento do render integral seria excedido, com seleção de canais e rollback. Para perfil de ruído a prévia parcial agora recompõe o estado desde o início, corrigindo divergência em relação ao trecho do render completo; isso pode exigir mais RAM e tempo em seleções tardias. Streaming do DSP com perfil/máscara e de return_samples ainda não está implementado.
+
+A suíte integrada no checkout de trabalho executou 160 testes em 100,605 s, com um teste de pacote pulado pelo Python 3.14 sem setuptools. Incluiu stems locais com runner simulado não integrados no commit; 17 testes de stems passaram separadamente e não comprovam inferência real nem licença de pesos.
+
+O teste do wheel em Python 3.13 abriu o launcher Tk oculto e verificou desinstalação preservando WAV; repetição sobre árvore limpa em curso. O Studio instalado usa diretório temporário do sistema para prévias e arquivos de trabalho, possivelmente em C:; assegure espaço e proteção adequados. O teste não equivale a máquina limpa ou inspeção visual.
