@@ -522,18 +522,87 @@ def render(
 
     _emit(0.0)
 
-    # Read context-padded source span once via bounded block streaming.
+    # Identity exports do not require an STFT: stream source PCM directly and
+    # synthesize the zero residual, retaining the same publication safeguards.
+    # return_samples intentionally keeps the existing in-memory contract.
     ctx_start = max(0, ((span.start_frame - size) // hop) * hop)
+    # Denoising has recursive mask state. Reconstruct it from the same global
+    # starting frame as a full render before trimming a selected interval.
+    if any(isinstance(op, ProfileDenoiseOp) for op in request.operations):
+        ctx_start = 0
     ctx_end = min(info.frames, span.end_frame + size)
     n_ctx = ctx_end - ctx_start
-
-    # This conservative estimate protects against unbounded whole-span arrays;
-    # it is not an OS-enforced RSS limit or a substitute for streaming DSP.
     array_bytes = (n_ctx * (2 * info.channels + 16)
                    + span.frames * (16 * info.channels + 2 * len(output_channels) * len(request.outputs)))
     fft_bytes = size * (512 + 64 * len(request.operations))
     block_bytes = request.block_frames * info.channels * 8
     estimated_bytes = 2 * (array_bytes + fft_bytes + block_bytes) + 1024 * 1024
+    if (not request.operations and resolved_output_paths is not None and not return_samples
+            and estimated_bytes > request.max_working_bytes):
+        estimated_bytes = 1024 * 1024 + request.block_frames * info.channels * 16
+        if estimated_bytes > request.max_working_bytes:
+            raise ValueError(
+                f"Estimated render memory {estimated_bytes} bytes exceeds memory budget "
+                f"{request.max_working_bytes} bytes; choose a smaller block size."
+            )
+
+        def check_publication() -> None:
+            _check_cancelled()
+            if SourceFingerprint.from_path(source) != fp_before:
+                raise ValueError("Source WAV changed during render.")
+
+        processed_frames = 0
+        def chunks(name: str) -> Iterable[bytes]:
+            nonlocal processed_frames
+            for block in read_blocks(source, span=span, block_frames=request.block_frames):
+                check_publication()
+                processed_frames += block.frames
+                _emit(0.95 * processed_frames / (span.frames * len(request.outputs)))
+                if name == "residual":
+                    yield bytes(block.frames * len(output_channels) * 2)
+                elif output_channels == tuple(range(info.channels)):
+                    yield block.pcm16
+                else:
+                    samples = array("h")
+                    samples.frombytes(block.pcm16)
+                    selected = array("h")
+                    for frame in range(block.frames):
+                        for channel in output_channels:
+                            selected.append(samples[frame * info.channels + channel])
+                    yield selected.tobytes()
+
+        output_paths: dict[str, Path] = {}
+        output_hashes: dict[str, str] = {}
+        written: list[Path] = []
+        try:
+            for name in request.outputs:
+                check_publication()
+                dest = resolved_output_paths[name]
+                output_hashes[name] = write_wav_atomic(
+                    dest, info.rate_hz, len(output_channels), chunks(name),
+                    before_publish=check_publication,
+                )
+                written.append(dest)
+                output_paths[name] = dest
+            _emit(1.0)
+            check_publication()
+        except BaseException:
+            for path in written:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+        return RenderResult(
+            source=source, span=span, rate_hz=info.rate_hz,
+            channels=len(output_channels), frames=span.frames,
+            duration_s=span.frames / info.rate_hz, output_paths=output_paths,
+            output_hashes=output_hashes, clipped_samples=0,
+        )
+
+    # Read context-padded source span once via bounded block streaming.
+    # This conservative estimate protects against unbounded whole-span arrays;
+    # it is not an OS-enforced RSS limit or a substitute for streaming DSP.
     if estimated_bytes > request.max_working_bytes:
         raise ValueError(
             f"Estimated render memory {estimated_bytes} bytes exceeds memory budget "
