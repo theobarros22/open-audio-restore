@@ -9,6 +9,36 @@ import studio
 
 
 class StudioAppearanceTests(unittest.TestCase):
+    def test_switching_menu_language_keeps_the_current_layer_and_selection(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with tempfile.TemporaryDirectory(dir=Path("test-output").resolve()) as workspace:
+            app = studio.Studio(root, workspace)
+            app.selection_span = studio.SampleSpan(10, 50)
+            app.language.set("English")
+            self.assertEqual(app.open_button.cget("text"), "Open WAV")
+            self.assertEqual(app.layer_box.get(), "Spectrogram")
+            app.language.set("简体中文")
+            self.assertEqual(app.open_button.cget("text"), "打开 WAV")
+            self.assertEqual(app.inspector.tab(app.inspector.tabs()[1], "text"), "区域")
+            self.assertEqual(app.layer.get(), "Espectrograma")
+            self.assertEqual(app.selection_span, studio.SampleSpan(10, 50))
+            app.language.set("Português")
+            self.assertEqual(app.open_button.cget("text"), "Abrir WAV")
+
+    def test_workspace_resizes_and_keeps_editing_actions_in_inspector(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        with tempfile.TemporaryDirectory(dir=Path('test-output').resolve()) as workspace:
+            app = studio.Studio(root, workspace)
+            self.assertEqual([app.inspector.tab(tab, 'text') for tab in app.inspector.tabs()],
+                             ['Tratamento', 'Regiões', 'Marcadores'])
+            app._resize_plots(920, 176)
+            self.assertEqual((app.plot_width, app.plot_height), (920, 176))
+            self.assertEqual(int(app.overview_canvas.cget('width')), 920)
+
     def test_readonly_combobox_is_readable(self):
         root = tk.Tk()
         root.withdraw()

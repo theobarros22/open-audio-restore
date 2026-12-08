@@ -51,6 +51,10 @@ Execute na raiz do repositório com **Python 3.12+** (e **FFmpeg** no `PATH` ape
 
 ### Interface Windows (Studio)
 
+Use **Idioma**, no cabeçalho, para alternar entre **Português**, **English** e **简体中文**. Veja a nova bancada de edição no [guia visual do Studio](DESIGN.md).
+
+![Nova interface do Studio com forma de onda e ferramentas de tratamento](docs/assets/studio-en.jpg)
+
 Abra **Abrir Studio.cmd** ou execute:
 
 ```powershell

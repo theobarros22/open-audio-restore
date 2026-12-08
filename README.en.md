@@ -42,7 +42,9 @@ Open **Abrir Studio.cmd** or run:
 python studio.py
 ```
 
-Open mono/stereo PCM16 WAV, navigate the overview and spectrogram or waveform, zoom to a frame selection, create/rename/delete/listen/export regions, apply profile noise reduction or a spectral mask, compare original/treated/residual, and undo/redo edits. Save or reopen `.oar.json` projects and export to a new WAV. The current UI labels are in Portuguese.
+Use **Language** in the Studio header to switch between Portuguese, English and Simplified Chinese. See the [Studio design guide and screenshots](DESIGN.md).
+
+Open mono/stereo PCM16 WAV, navigate the overview and spectrogram or waveform, zoom to a frame selection, create/rename/delete/listen/export regions, apply profile noise reduction or a spectral mask, compare original/treated/residual, and undo/redo edits. Save or reopen `.oar.json` projects and export to a new WAV.
 
 ### CLI
 

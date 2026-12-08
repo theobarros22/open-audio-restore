@@ -35,6 +35,8 @@ from oar.spectral import (
     StftConfig,
     render_ppm,
 )
+from oar.studio_ui import MUTED, PLOT, build_workspace
+from oar.studio_languages import translate
 from oar.timeline import (
     AudioInfo,
     FrequencyBand,
@@ -264,246 +266,10 @@ class Studio:
         self._syncing_entries = False
         self._closed = False
 
-        window.title("open-audio-restore")
-        window.minsize(680, 820)
-        window.configure(bg="#101820")
-        style = ttk.Style(window)
-        style.theme_use("clam")
-        style.configure("TFrame", background="#101820")
-        style.configure("TLabel", background="#101820", foreground="#d9e7eb")
-        style.configure("Title.TLabel", font=("Segoe UI", 18, "bold"), foreground="#f4f9f9")
-        style.configure("TButton", padding=(8, 4))
-        style.configure("Nav.TButton", padding=(7, 3))
-        style.configure("Accent.TButton", background="#8ce1cf", foreground="#102522")
-        style.map(
-            "Accent.TButton",
-            background=[("active", "#a9ecde"), ("disabled", "#34434a")],
-            foreground=[("disabled", "#bcc8cb")],
-        )
-        style.configure(
-            "TCombobox",
-            fieldbackground="#182430",
-            background="#182430",
-            foreground="#d9e7eb",
-            arrowcolor="#d9e7eb",
-        )
-        style.map(
-            "TCombobox",
-            fieldbackground=[("readonly", "#182430")],
-            foreground=[("readonly", "#d9e7eb")],
-        )
-
-        frame = ttk.Frame(window, padding=(18, 10))
-        frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="open-audio-restore", style="Title.TLabel").pack(anchor="w")
-        self.filename = tk.StringVar(value="Nenhum WAV aberto")
-        ttk.Label(frame, textvariable=self.filename, wraplength=620).pack(anchor="w", pady=(2, 6))
-
-        file_actions = ttk.Frame(frame)
-        file_actions.pack(fill="x")
-        self.open_button = ttk.Button(file_actions, text="Abrir WAV", command=self.choose)
-        self.open_project_button = ttk.Button(
-            file_actions, text="Abrir projeto", command=self.open_project_dialog
-        )
-        self.save_project_button = ttk.Button(
-            file_actions, text="Salvar projeto", command=self.save_project_dialog
-        )
-        self.save_button = ttk.Button(file_actions, text="Salvar WAV", command=self.export)
-        self.undo_button = ttk.Button(file_actions, text="Desfazer", command=self.undo)
-        self.redo_button = ttk.Button(file_actions, text="Refazer", command=self.redo)
-        for button in (
-            self.open_button,
-            self.open_project_button,
-            self.save_project_button,
-            self.save_button,
-            self.undo_button,
-            self.redo_button,
-        ):
-            button.pack(side="left", padx=(0, 5))
-
-        playback = ttk.Frame(frame)
-        playback.pack(fill="x", pady=(5, 0))
-        self.before_button = ttk.Button(playback, text="Ouvir antes", command=lambda: self.play_selection("original"))
-        self.after_button = ttk.Button(playback, text="Ouvir depois", command=lambda: self.play_selection("treated"))
-        self.residual_button = ttk.Button(
-            playback, text="Ouvir resíduo", command=lambda: self.play_selection("residual")
-        )
-        self.stop_button = ttk.Button(playback, text="Parar", command=self.stop_playback)
-        for button in (self.before_button, self.after_button, self.residual_button, self.stop_button):
-            button.pack(side="left", padx=(0, 5))
-        self.loop_playback = tk.BooleanVar(value=False)
-        ttk.Checkbutton(playback, text="Loop", variable=self.loop_playback).pack(side="left")
-
-        nav = ttk.Frame(frame)
-        nav.pack(fill="x", pady=(6, 2))
-        self.zoom_in_button = ttk.Button(nav, text="Zoom +", style="Nav.TButton", command=self.zoom_in)
-        self.zoom_out_button = ttk.Button(nav, text="Zoom -", style="Nav.TButton", command=self.zoom_out)
-        self.zoom_sel_button = ttk.Button(
-            nav, text="Zoom seleção", style="Nav.TButton", command=self.zoom_selection
-        )
-        self.reset_zoom_button = ttk.Button(nav, text="Ver tudo", style="Nav.TButton", command=self.reset_zoom)
-        self.pan_left_button = ttk.Button(nav, text="◀", width=3, style="Nav.TButton", command=self.pan_left)
-        self.pan_right_button = ttk.Button(nav, text="▶", width=3, style="Nav.TButton", command=self.pan_right)
-        for button in (
-            self.zoom_in_button,
-            self.zoom_out_button,
-            self.zoom_sel_button,
-            self.reset_zoom_button,
-            self.pan_left_button,
-            self.pan_right_button,
-        ):
-            button.pack(side="left", padx=(0, 4))
-
-        self.palette = tk.StringVar(value=_default_palette())
-        self.palette_box = ttk.Combobox(
-            nav,
-            textvariable=self.palette,
-            values=tuple(PALETTES.keys()),
-            state="readonly",
-            width=10,
-        )
-        self.palette_box.pack(side="right")
-        ttk.Label(nav, text="Paleta").pack(side="right", padx=(8, 4))
-        self.palette_box.bind("<<ComboboxSelected>>", self.on_palette_change)
-
-        layer_row = ttk.Frame(frame)
-        layer_row.pack(fill="x", pady=(2, 2))
-        ttk.Label(layer_row, text="Camada").pack(side="left", padx=(0, 4))
-        self.layer = tk.StringVar(value="Espectrograma")
-        self.layer_box = ttk.Combobox(
-            layer_row,
-            textvariable=self.layer,
-            values=("Espectrograma", "Waveform"),
-            state="readonly",
-            width=14,
-        )
-        self.layer_box.pack(side="left", padx=(0, 8))
-        self.layer_box.bind("<<ComboboxSelected>>", self.on_layer_change)
-
-        self.vzoom_in_button = ttk.Button(
-            layer_row, text="V+", width=4, style="Nav.TButton", command=self.vertical_zoom_in
-        )
-        self.vzoom_out_button = ttk.Button(
-            layer_row, text="V-", width=4, style="Nav.TButton", command=self.vertical_zoom_out
-        )
-        self.vzoom_reset_button = ttk.Button(
-            layer_row, text="V1x", width=4, style="Nav.TButton", command=self.vertical_zoom_reset
-        )
-        for button in (self.vzoom_in_button, self.vzoom_out_button, self.vzoom_reset_button):
-            button.pack(side="left", padx=(0, 4))
-
-        self.overview_frame = ttk.Frame(frame)
-        self.overview_frame.pack(fill="x", pady=(2, 2))
-        ttk.Label(self.overview_frame, text="Visão geral").pack(anchor="w")
-        self.overview_canvas = tk.Canvas(
-            self.overview_frame,
-            width=WIDTH,
-            height=OVERVIEW_HEIGHT,
-            highlightthickness=1,
-            highlightbackground="#2a3e4a",
-            bg="#101820",
-        )
-        self.overview_canvas.pack(anchor="w")
-        self.overview_canvas.bind("<ButtonPress-1>", self.on_overview_click)
-        self.overview_canvas.bind("<B1-Motion>", self.on_overview_click)
-
-        self.plots_frame = ttk.Frame(frame)
-        self.plots_frame.pack(fill="x", pady=(4, 2))
-        self.axis_text = tk.StringVar(value="")
-        self.axis_label = ttk.Label(frame, textvariable=self.axis_text)
-        self.axis_label.pack(anchor="w")
-
-        profile = ttk.Frame(frame)
-        profile.pack(fill="x", pady=(4, 0))
-        self.start = tk.StringVar(value="0")
-        self.end = tk.StringVar()
-        self.reduction_db = tk.StringVar(value="12")
-        for label, variable, width in (
-            ("Início (s)", self.start, 8),
-            ("Fim (s)", self.end, 8),
-            ("Redução (dB)", self.reduction_db, 5),
-        ):
-            ttk.Label(profile, text=label).pack(side="left", padx=(0, 4))
-            entry = ttk.Entry(profile, width=width, textvariable=variable)
-            entry.pack(side="left", padx=(0, 8))
-        self.process_button = ttk.Button(profile, text="Reduzir ruído", style="Accent.TButton", command=self.process)
-        self.process_button.pack(side="left", padx=(0, 5))
-        self.cancel_button = ttk.Button(profile, text="Cancelar", command=self.cancel_render)
-        self.cancel_button.pack(side="left")
-
-        mask_row = ttk.Frame(frame)
-        mask_row.pack(fill="x", pady=(4, 0))
-        self.freq_low = tk.StringVar(value="100")
-        self.freq_high = tk.StringVar(value="1000")
-        self.mask_gain_db = tk.StringVar(value="-12")
-        for label, variable, width in (
-            ("Freq mín (Hz)", self.freq_low, 7),
-            ("Freq máx (Hz)", self.freq_high, 7),
-            ("Ganho (dB)", self.mask_gain_db, 5),
-        ):
-            ttk.Label(mask_row, text=label).pack(side="left", padx=(0, 4))
-            entry = ttk.Entry(mask_row, width=width, textvariable=variable)
-            entry.pack(side="left", padx=(0, 8))
-        self.mask_button = ttk.Button(mask_row, text="Aplicar máscara", command=self.apply_mask)
-        self.mask_button.pack(side="left")
-
-        regions_top = ttk.Frame(frame)
-        regions_top.pack(fill="x", pady=(6, 0))
-        ttk.Label(regions_top, text="Regiões").pack(side="left", padx=(0, 4))
-        self.region_var = tk.StringVar(value="")
-        self.region_box = ttk.Combobox(
-            regions_top,
-            textvariable=self.region_var,
-            values=(),
-            state="readonly",
-            width=28,
-        )
-        self.region_box.pack(side="left", padx=(0, 6))
-        self.region_box.bind("<<ComboboxSelected>>", lambda *_: self.refresh_buttons())
-        self.create_region_button = ttk.Button(
-            regions_top, text="Criar região", style="Nav.TButton", command=self.create_region
-        )
-        self.select_region_button = ttk.Button(
-            regions_top, text="Selecionar", style="Nav.TButton", command=self.select_region
-        )
-        self.create_region_button.pack(side="left", padx=(0, 4))
-        self.select_region_button.pack(side="left", padx=(0, 4))
-
-        regions_actions = ttk.Frame(frame)
-        regions_actions.pack(fill="x", pady=(3, 0))
-        self.rename_region_button = ttk.Button(
-            regions_actions, text="Renomear", style="Nav.TButton", command=self.rename_region
-        )
-        self.delete_region_button = ttk.Button(
-            regions_actions, text="Excluir", style="Nav.TButton", command=self.delete_region
-        )
-        self.play_region_button = ttk.Button(
-            regions_actions, text="Ouvir região", style="Nav.TButton", command=self.play_region
-        )
-        self.export_region_button = ttk.Button(
-            regions_actions, text="Exportar região", style="Nav.TButton", command=self.export_region
-        )
-        for button in (
-            self.rename_region_button,
-            self.delete_region_button,
-            self.play_region_button,
-            self.export_region_button,
-        ):
-            button.pack(side="left", padx=(0, 4))
-
-        marker_row = ttk.Frame(frame)
-        marker_row.pack(fill="x", pady=(3, 0))
-        self.marker_box = ttk.Combobox(marker_row, state="readonly", width=25)
-        self.marker_box.pack(side="left", padx=(0, 4))
-        self.marker_buttons = []
-        for text, command in (("Marcar cursor", self.create_marker), ("Ir", self.jump_marker),
-                              ("Renomear", self.rename_marker), ("Excluir", self.delete_marker)):
-            button = ttk.Button(marker_row, text=text, command=command)
-            button.pack(side="left", padx=(0, 4))
-            self.marker_buttons.append(button)
-
-        self.status = tk.StringVar(value="Abra um WAV PCM de 16 bits.")
-        ttk.Label(frame, textvariable=self.status, wraplength=620).pack(anchor="w", pady=(6, 0))
+        self.plot_width, self.plot_height = WIDTH, HEIGHT
+        self._plot_resize_job = None
+        build_workspace(self, width=WIDTH, overview_height=OVERVIEW_HEIGHT,
+                        palettes=tuple(PALETTES), default_palette=_default_palette())
         self.start.trace_add("write", self.on_entries_change)
         self.end.trace_add("write", self.on_entries_change)
         window.bind("<Control-z>", self._on_undo_shortcut)
@@ -585,7 +351,7 @@ class Studio:
             button.state(["!disabled" if idle and loaded else "disabled"])
 
     def choose(self):
-        path = filedialog.askopenfilename(filetypes=[("WAV", "*.wav")])
+        path = filedialog.askopenfilename(title=self.translate("Abrir WAV"), filetypes=[("WAV", "*.wav")])
         if path:
             self.open_wav(Path(path))
 
@@ -629,7 +395,7 @@ class Studio:
             info = probe(resolved)
             fingerprint = SourceFingerprint.from_path(resolved)
         except (OSError, EOFError, ValueError, wave.Error) as error:
-            messagebox.showerror("Abrir WAV", str(error))
+            messagebox.showerror(self.translate("Abrir WAV"), str(error))
             return False
         self.stop_playback()
         self._source_version += 1
@@ -701,38 +467,46 @@ class Studio:
         if not self._closed and version == self._source_version and fingerprint == self.fingerprint:
             self.source_sha256 = digest
 
+    def translate(self, label: str) -> str:
+        language = getattr(self, "language", None)
+        return translate(language.get() if language is not None else "Português", label)
+
     def _plot_label_text(self, channel_name: str) -> str:
         if self.info is None:
             return channel_name
         if self.layer.get() == "Waveform":
-            return f"{channel_name}  ·  Forma de onda (min/max)"
-        return f"{channel_name}  ·  Frequência 0–{self.info.rate_hz / 2000:g} kHz"
+            return f"{channel_name}  ·  {self.translate('Forma de onda (min/max)')}"
+        return f"{channel_name}  ·  {self.translate('Frequência')} 0–{self.info.rate_hz / 2000:g} kHz"
 
     def _build_plots(self):
         for child in self.plots_frame.winfo_children():
-            child.destroy()
+            if child is not self.empty_state:
+                child.destroy()
         self.plots.clear()
         self.plot_items.clear()
         self.plot_labels.clear()
         self.images.clear()
         if self.info is None:
+            self.empty_state.place(relx=.5, rely=.5, anchor="center")
             self.axis_text.set("")
+            self.ruler.delete("all")
             return
+        self.empty_state.place_forget()
         for name in self.info.channel_names:
             lbl = ttk.Label(
                 self.plots_frame,
-                text=self._plot_label_text(name),
+                text=self._plot_label_text(name), style="PanelMuted.TLabel", padding=(8, 4),
             )
-            lbl.pack(anchor="w")
+            lbl.pack(fill="x")
             self.plot_labels.append(lbl)
             canvas = tk.Canvas(
                 self.plots_frame,
-                width=WIDTH,
-                height=HEIGHT,
+                width=1,
+                height=self.plot_height,
                 highlightthickness=0,
-                bg="#101820",
+                bg=PLOT,
             )
-            canvas.pack(anchor="w")
+            canvas.pack(fill="x")
             item_id = canvas.create_image(0, 0, anchor="nw")
             canvas.bind("<ButtonPress-1>", self.select_begin)
             canvas.bind("<B1-Motion>", self.select_move)
@@ -742,9 +516,63 @@ class Studio:
             canvas.bind("<Motion>", self.on_cursor_move)
             self.plots.append(canvas)
             self.plot_items.append(item_id)
+        self._schedule_plot_resize()
         self._update_axis_label()
 
+    def _schedule_plot_resize(self, _event=None):
+        if self._plot_resize_job is not None:
+            self.window.after_cancel(self._plot_resize_job)
+        self._plot_resize_job = self.window.after(115, self._measure_plots)
+
+    def _measure_plots(self):
+        self._plot_resize_job = None
+        width = self.plots_frame.winfo_width()
+        if self._closed or width < 2:
+            return
+        labels = sum(label.winfo_reqheight() for label in self.plot_labels)
+        available = self.plots_frame.winfo_height() - labels
+        height = max(44, available // max(1, len(self.plots)))
+        self._resize_plots(width, height)
+
+    def _resize_plots(self, width, height):
+        width, height = min(3840, width), min(576, height)
+        if (width, height) == (self.plot_width, self.plot_height):
+            return
+        width_changed = width != self.plot_width
+        self.plot_width, self.plot_height = width, height
+        self.overview_canvas.configure(width=width)
+        for canvas in self.plots:
+            canvas.configure(height=height)
+        if not self.info:
+            return
+        self.last_views = []
+        self.last_wave_views = []
+        for canvas, item_id in zip(self.plots, self.plot_items):
+            canvas.itemconfigure(item_id, image="")
+        if width_changed:
+            self.overview_canvas.delete("overview_img")
+            self.request_overview_render()
+        self.request_render()
+
+    def _draw_time_ruler(self):
+        self.ruler.delete("all")
+        if self.info is None or self.view_span is None:
+            return
+        width = self.plot_width
+        divisions = max(1, width // 105)
+        for index in range(divisions + 1):
+            x = round((width - 1) * index / divisions)
+            frame = self.view_span.start_frame + round(self.view_span.frames * index / divisions)
+            minutes, millis = divmod(round(frame * 1000 / self.info.rate_hz), 60000)
+            label = f"{minutes:02d}:{millis / 1000:06.3f}"
+            anchor = "w" if index == 0 else "e" if index == divisions else "center"
+            inset = 5 if index == 0 else -5 if index == divisions else 0
+            self.ruler.create_text(x + inset, 9, text=label, anchor=anchor,
+                                   fill=MUTED, font=("Consolas", 9))
+            self.ruler.create_line(x, 18, x, 25, fill="#687c89")
+
     def _update_axis_label(self):
+        self._draw_time_ruler()
         if self.info is None or self.view_span is None:
             self.axis_text.set("")
             return
@@ -850,6 +678,7 @@ class Studio:
         src_ver = self._source_version
         info = self.info
         wave_cache = self.wave_cache
+        width = self.plot_width
         full_span = SampleSpan(0, info.frames)
         strip_height = max(1, OVERVIEW_HEIGHT // max(1, info.channels))
 
@@ -875,7 +704,7 @@ class Studio:
                             info.path,
                             channel,
                             full_span,
-                            WIDTH,
+                            width,
                             info=info,
                             is_cancelled=is_cancelled,
                         )
@@ -930,9 +759,9 @@ class Studio:
         full_span = SampleSpan(0, self.info.frames)
         cursor = getattr(self, "cursor_frame", None)
         if cursor is not None:
-            x = frame_to_pixel(cursor, WIDTH, full_span)
+            x = frame_to_pixel(cursor, self.plot_width, full_span)
             self.overview_canvas.create_line(x, 0, x, OVERVIEW_HEIGHT, fill="#f9cc79", tags="cursor")
-        sel_px = selection_pixels(self.selection_span, full_span, WIDTH)
+        sel_px = selection_pixels(self.selection_span, full_span, self.plot_width)
         if sel_px is not None:
             sx0, sx1 = sel_px
             self.overview_canvas.create_rectangle(
@@ -942,11 +771,9 @@ class Studio:
                 OVERVIEW_HEIGHT,
                 outline="#a4ffe9",
                 width=1,
-                fill="#a4ffe9",
-                stipple="gray12",
                 tags="sel_rect",
             )
-        view_px = selection_pixels(self.view_span, full_span, WIDTH)
+        view_px = selection_pixels(self.view_span, full_span, self.plot_width)
         if view_px is not None:
             vx0, vx1 = view_px
             self.overview_canvas.create_rectangle(
@@ -954,10 +781,8 @@ class Studio:
                 1,
                 vx1,
                 OVERVIEW_HEIGHT - 1,
-                outline="#f4f9f9",
-                width=2,
-                fill="#8ce1cf",
-                stipple="gray25",
+                outline="#a9b7c2",
+                width=1,
                 tags="view_rect",
             )
 
@@ -965,7 +790,7 @@ class Studio:
         if self.info is None or self.view_span is None or self.info.frames <= 0:
             return
         full_span = SampleSpan(0, self.info.frames)
-        target_frame = pixel_to_frame(event.x, WIDTH, full_span)
+        target_frame = pixel_to_frame(event.x, self.plot_width, full_span)
         self.cursor_frame = target_frame
         new_span = center_span_on_frame(self.view_span, self.info.frames, target_frame)
         self._apply_view_span(new_span)
@@ -984,6 +809,7 @@ class Studio:
         info = self.info
         span = self.view_span
         layer = self.layer.get()
+        width, height = self.plot_width, self.plot_height
         self._update_axis_label()
         self.refresh_selection()
         self.refresh_buttons()
@@ -1014,11 +840,11 @@ class Studio:
                                 info.path,
                                 channel,
                                 span,
-                                WIDTH,
+                                width,
                                 info=info,
                                 is_cancelled=is_cancelled,
                             )
-                        ppm = render_waveform_ppm(view, HEIGHT, vertical_gain=vertical_gain)
+                        ppm = render_waveform_ppm(view, height, vertical_gain=vertical_gain)
                         views.append(view)
                         ppms.append(ppm)
                 except WaveformCancelled:
@@ -1061,8 +887,8 @@ class Studio:
                             info.path,
                             channel,
                             span,
-                            WIDTH,
-                            HEIGHT,
+                            width,
+                            height,
                             config=config,
                             info=info,
                         )
@@ -1133,7 +959,7 @@ class Studio:
         self.last_wave_views = views
         if abs(self.vertical_gain - rendered_gain) > 1e-9:
             ppms = [
-                render_waveform_ppm(view, HEIGHT, vertical_gain=self.vertical_gain)
+                render_waveform_ppm(view, self.plot_height, vertical_gain=self.vertical_gain)
                 for view in views
             ]
         self.images = [tk.PhotoImage(data=ppm) for ppm in ppms]
@@ -1210,7 +1036,7 @@ class Studio:
         ):
             return
         self.images = [
-            tk.PhotoImage(data=render_waveform_ppm(view, HEIGHT, vertical_gain=self.vertical_gain))
+            tk.PhotoImage(data=render_waveform_ppm(view, self.plot_height, vertical_gain=self.vertical_gain))
             for view in self.last_wave_views
         ]
         for canvas, item_id, photo in zip(self.plots, self.plot_items, self.images):
@@ -1309,7 +1135,7 @@ class Studio:
         if event.state & 0x0001:
             self.on_shift_mouse_wheel(event)
             return
-        anchor = pixel_to_frame(event.x, WIDTH, self.view_span)
+        anchor = pixel_to_frame(event.x, self.plot_width, self.view_span)
         if event.delta > 0:
             self.zoom_in(anchor_frame=anchor)
         else:
@@ -1334,14 +1160,14 @@ class Studio:
     def select_begin(self, event):
         if self.info is None or self.view_span is None:
             return
-        self.anchor_frame = pixel_to_frame(event.x, WIDTH, self.view_span)
+        self.anchor_frame = pixel_to_frame(event.x, self.plot_width, self.view_span)
         self.selection_channels = None
         self.select_move(event)
 
     def select_move(self, event):
         if self.anchor_frame is None or self.info is None or self.view_span is None:
             return
-        current_frame = pixel_to_frame(event.x, WIDTH, self.view_span)
+        current_frame = pixel_to_frame(event.x, self.plot_width, self.view_span)
         self.cursor_frame = current_frame
         left, right = sorted((self.anchor_frame, current_frame))
         self.selection_span = SampleSpan(left, right) if right > left else None
@@ -1377,32 +1203,30 @@ class Studio:
         self.refresh_selection()
 
     def refresh_selection(self, *_):
-        rect = selection_pixels(self.selection_span, self.view_span, WIDTH)
+        rect = selection_pixels(self.selection_span, self.view_span, self.plot_width)
         for canvas in self.plots:
             canvas.delete("interval")
             canvas.delete("cursor")
             cursor = getattr(self, "cursor_frame", None)
             if cursor is not None and self.view_span is not None and self.view_span.start_frame <= cursor <= self.view_span.end_frame:
-                x = frame_to_pixel(cursor, WIDTH, self.view_span)
-                canvas.create_line(x, 0, x, HEIGHT, fill="#f9cc79", tags="cursor")
+                x = frame_to_pixel(cursor, self.plot_width, self.view_span)
+                canvas.create_line(x, 0, x, self.plot_height, fill="#f9cc79", tags="cursor")
             if rect is not None:
                 x0, x1 = rect
                 canvas.create_rectangle(
                     x0,
                     0,
                     x1,
-                    HEIGHT,
+                    self.plot_height,
                     outline="#a4ffe9",
                     width=2,
-                    fill="#a4ffe9",
-                    stipple="gray12",
                     tags="interval",
                 )
         self._refresh_overview_overlay()
 
     def on_cursor_move(self, event):
         if self.view_span is not None:
-            self.cursor_frame = pixel_to_frame(event.x, WIDTH, self.view_span)
+            self.cursor_frame = pixel_to_frame(event.x, self.plot_width, self.view_span)
             self.refresh_selection()
 
     def _invalidate_render_result(self):
@@ -1482,7 +1306,8 @@ class Studio:
         marker = self._selected_marker()
         if marker is None:
             return
-        label = simpledialog.askstring("Renomear marcador", "Nome:", initialvalue=marker.label, parent=self.window)
+        label = simpledialog.askstring(self.translate("Renomear marcador"), self.translate("Nome:"),
+                                       initialvalue=marker.label, parent=self.window)
         if label is not None and label.strip() != marker.label:
             project = replace(self.history.current_project,
                               markers=tuple(replace(m, label=label.strip()) if m.id == marker.id else m for m in self.markers))
@@ -1576,8 +1401,8 @@ class Studio:
         if region is None:
             return
         new_label = simpledialog.askstring(
-            "Renomear região",
-            "Novo nome da região:",
+            self.translate("Renomear região"),
+            self.translate("Novo nome da região:"),
             initialvalue=region.label,
             parent=self.window,
         )
@@ -1653,6 +1478,7 @@ class Studio:
         raw_slug = region.label or region.id
         safe_slug = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in raw_slug).strip("_") or region.id
         name = filedialog.asksaveasfilename(
+            title=self.translate("Exportar região"),
             defaultextension=".wav",
             filetypes=[("WAV", "*.wav")],
             initialfile=f"{self.source.stem}-{safe_slug}.wav",
@@ -1666,7 +1492,7 @@ class Studio:
             if destination.exists() and os.path.samefile(destination, self.source):
                 raise ValueError("Escolha um caminho diferente do WAV original.")
         except (OSError, ValueError) as error:
-            messagebox.showerror("Exportar região", str(error))
+            messagebox.showerror(self.translate("Exportar região"), str(error))
             return
         self._start_region_render_job(region=region, destination=destination)
 
@@ -2145,8 +1971,9 @@ class Studio:
             self.status.set("Aguarde a verificação SHA-256 do WAV antes de salvar o projeto.")
             return
         name = filedialog.asksaveasfilename(
+            title=self.translate("Salvar projeto"),
             defaultextension=".oar.json",
-            filetypes=[("Projeto OAR", "*.oar.json"), ("JSON", "*.json")],
+            filetypes=[(self.translate("Projeto OAR"), "*.oar.json"), ("JSON", "*.json")],
             initialfile=f"{self.source.stem}.oar.json",
         )
         if not name:
@@ -2156,13 +1983,14 @@ class Studio:
             saved = save_project(Path(name), project)
             self.status.set(f"Projeto salvo: {saved.name}")
         except (OSError, ValueError) as error:
-            messagebox.showerror("Salvar projeto", str(error))
+            messagebox.showerror(self.translate("Salvar projeto"), str(error))
 
     def open_project_dialog(self):
         if self.render_job_active:
             return
         name = filedialog.askopenfilename(
-            filetypes=[("Projeto OAR", "*.oar.json"), ("JSON", "*.json")],
+            title=self.translate("Abrir projeto"),
+            filetypes=[(self.translate("Projeto OAR"), "*.oar.json"), ("JSON", "*.json")],
         )
         if not name:
             return
@@ -2196,7 +2024,8 @@ class Studio:
     def _on_project_missing(self, project_path, token):
         if not self._project_open_current(token):
             return
-        relink = filedialog.askopenfilename(title="Religar WAV original do projeto", filetypes=[("WAV", "*.wav")])
+        relink = filedialog.askopenfilename(title=self.translate("Religar WAV original do projeto"),
+                                            filetypes=[("WAV", "*.wav")])
         if relink:
             self._resolve_project_async(project_path, token, Path(relink))
         else:
@@ -2204,7 +2033,7 @@ class Studio:
 
     def _on_project_error(self, token, message):
         if self._project_open_current(token):
-            messagebox.showerror("Abrir projeto", message)
+            messagebox.showerror(self.translate("Abrir projeto"), message)
 
     def _on_project_ready(self, token, project_path, project, restored_ops, resolved_source, resolved_fingerprint):
         if not self._project_open_current(token):
@@ -2262,6 +2091,7 @@ class Studio:
         if self._check_source_changed():
             return
         name = filedialog.asksaveasfilename(
+            title=self.translate("Exportar WAV"),
             defaultextension=".wav",
             filetypes=[("WAV", "*.wav")],
             initialfile=f"{self.source.stem}-tratado.wav",
@@ -2276,7 +2106,7 @@ class Studio:
                                 channels=self.selection_channels)
                 self._start_region_render_job(region=region, destination=destination)
             except (OSError, ValueError) as error:
-                messagebox.showerror("Salvar WAV", str(error))
+                messagebox.showerror(self.translate("Salvar WAV"), str(error))
 
     def close(self):
         if self.render_job_active:
