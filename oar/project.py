@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import hashlib
+import ctypes
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import tempfile
 
 from oar.audio_io import probe
@@ -14,6 +15,16 @@ from oar.spectral import SourceFingerprint
 from oar.timeline import Marker, Region, SampleSpan
 
 PROJECT_SCHEMA_VERSION = 1
+MAX_PROJECT_BYTES = 16 * 1024 * 1024
+MAX_PROJECT_DEPTH = 32
+MAX_OPERATIONS = 1000
+MAX_MARKERS_REGIONS = 10000
+
+
+class SourceSelectionRequired(ValueError):
+    """The project source requires an explicit selection before it can be accessed."""
+
+
 _FORBIDDEN_EXPORT_KEYS = frozenset(
     {"output_path", "output_paths", "export_path", "export_paths"}
 )
@@ -33,14 +44,18 @@ def _validate_non_negative_int(value: object, name: str) -> int:
 
 
 def _assert_no_forbidden_export_keys(obj: object) -> None:
-    if isinstance(obj, dict):
-        for key, value in obj.items():
-            if key in _FORBIDDEN_EXPORT_KEYS:
-                raise ValueError("Project files must not contain export paths.")
-            _assert_no_forbidden_export_keys(value)
-    elif isinstance(obj, (list, tuple)):
-        for item in obj:
-            _assert_no_forbidden_export_keys(item)
+    pending = [(obj, 0)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, (dict, list, tuple)):
+            if depth > MAX_PROJECT_DEPTH:
+                raise ValueError("Project nesting depth exceeds limit.")
+            if isinstance(item, dict):
+                if _FORBIDDEN_EXPORT_KEYS.intersection(item):
+                    raise ValueError("Project files must not contain export paths.")
+                pending.extend((v, depth + 1) for v in item.values())
+            else:
+                pending.extend((v, depth + 1) for v in item)
 
 
 def _default_fingerprint() -> SourceFingerprint:
@@ -113,6 +128,10 @@ class Project:
             not isinstance(item, Region) for item in self.regions
         ):
             raise ValueError("regions must be a tuple of Region objects.")
+        if len(self.operations) > MAX_OPERATIONS:
+            raise ValueError("Too many operations in project.")
+        if len(self.markers) + len(self.regions) > MAX_MARKERS_REGIONS:
+            raise ValueError("Too many markers and regions in project.")
 
         seen_marker_ids: set[str] = set()
         for marker in self.markers:
@@ -244,6 +263,11 @@ class Project:
         if not isinstance(data, dict):
             raise ValueError("Project data must be a dictionary.")
         _assert_no_forbidden_export_keys(data)
+        if isinstance(data.get("operations"), (list, tuple)) and len(data["operations"]) > MAX_OPERATIONS:
+            raise ValueError("Too many operations in project.")
+        if sum(len(data.get(key, ())) for key in ("markers", "regions")
+               if isinstance(data.get(key, ()), (list, tuple))) > MAX_MARKERS_REGIONS:
+            raise ValueError("Too many markers and regions in project.")
 
         schema_version = _validate_int(data.get("schema_version"), "schema_version")
         if schema_version != PROJECT_SCHEMA_VERSION:
@@ -345,6 +369,8 @@ def save_project(path: Path | str, project: Project) -> Path:
     """Atomically save a Project as UTF-8 JSON via temp file + fsync + os.replace."""
     dest = Path(path)
     payload = json.dumps(project.to_dict(), indent=2) + "\n"
+    if len(payload.encode("utf-8")) > MAX_PROJECT_BYTES:
+        raise ValueError("Project exceeds size limit.")
     dest.parent.mkdir(parents=True, exist_ok=True)
 
     temp_file = None
@@ -384,8 +410,30 @@ def save_project(path: Path | str, project: Project) -> Path:
 def load_project(path: Path | str) -> Project:
     """Load and validate a Project from a UTF-8 JSON file."""
     source = Path(path)
-    data = json.loads(source.read_text(encoding="utf-8"))
+    with source.open("rb") as stream:
+        payload = stream.read(MAX_PROJECT_BYTES + 1)
+    if len(payload) > MAX_PROJECT_BYTES:
+        raise ValueError("Project exceeds size limit.")
+    try:
+        data = json.loads(payload.decode("utf-8"))
+    except RecursionError as error:
+        raise ValueError("Project nesting depth exceeds limit.") from error
     return Project.from_dict(data)
+
+
+def _is_remote_drive(path: Path) -> bool:
+    if os.name != "nt":
+        return False
+    anchor = path.absolute().anchor
+    if not anchor:
+        return False
+    return ctypes.windll.kernel32.GetDriveTypeW(str(anchor)) == 4
+
+
+def _has_link_component(path: Path) -> bool:
+    absolute = path.absolute()
+    parts = list(reversed((absolute, *absolute.parents)))
+    return any(os.path.islink(part) or os.path.isjunction(part) for part in parts)
 
 
 def resolve_project_source(
@@ -394,7 +442,25 @@ def resolve_project_source(
 ) -> Path:
     """Resolve and verify the project's source WAV (or a manually relinked candidate)."""
     raw_target = candidate_path if candidate_path is not None else project.source_path
+    raw = str(raw_target).replace('/', '\\')
+    if raw.startswith(('\\\\.\\', '\\\\?\\', '\\??\\')):
+        raise ValueError("Device namespace paths are not allowed.")
+    if '://' in str(raw_target):
+        raise ValueError("URL paths are not allowed.")
+    windows_path = PureWindowsPath(raw)
+    if windows_path.drive and not windows_path.root:
+        raise ValueError("Drive-relative paths are not allowed.")
+    for component in windows_path.parts[1:] if windows_path.anchor else windows_path.parts:
+        stem = component.rstrip(' .').split('.', 1)[0].upper()
+        if stem in {'CON', 'PRN', 'AUX', 'NUL'} or stem in {f'{prefix}{n}' for prefix in ('COM', 'LPT') for n in '123456789¹²³'}:
+            raise ValueError("Device path is not allowed.")
+    if candidate_path is None and raw.startswith('\\\\'):
+        raise SourceSelectionRequired("Remote network source must be selected explicitly.")
     target = Path(raw_target)
+    if candidate_path is None and _is_remote_drive(target):
+        raise SourceSelectionRequired("Remote network source must be selected explicitly.")
+    if candidate_path is None and _has_link_component(target):
+        raise SourceSelectionRequired("Linked source must be selected explicitly.")
     if not str(raw_target) or not target.is_file():
         raise FileNotFoundError(f"Source WAV not found: {target}")
 

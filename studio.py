@@ -19,7 +19,7 @@ import winsound
 from oar.audio_io import probe
 from oar.history import EditHistory, HistoryEntry
 from oar.profile import NoiseProfile, learn_profile
-from oar.project import Project, load_project, resolve_project_source, save_project
+from oar.project import Project, SourceSelectionRequired, load_project, resolve_project_source, save_project
 from oar.render import (
     ProfileDenoiseOp,
     RenderCancelled,
@@ -2179,7 +2179,7 @@ class Studio:
                 restored_ops = [_operation_from_dict(item) for item in project.operations]
                 resolved_source = resolve_project_source(project, candidate_path=candidate_path)
                 resolved_fingerprint = SourceFingerprint.from_path(resolved_source)
-            except FileNotFoundError:
+            except (FileNotFoundError, SourceSelectionRequired):
                 self._schedule(self._on_project_missing, project_path, token)
                 return
             except (OSError, EOFError, ValueError, json.JSONDecodeError, wave.Error) as error:
