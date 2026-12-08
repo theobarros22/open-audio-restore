@@ -70,3 +70,14 @@ O commit bc849f9 adiciona leitura por blocos para exportação sem efeitos quand
 A suíte integrada no checkout de trabalho executou 160 testes em 100,605 s, com um teste de pacote pulado pelo Python 3.14 sem setuptools. Incluiu stems locais com runner simulado não integrados no commit; 17 testes de stems passaram separadamente e não comprovam inferência real nem licença de pesos.
 
 O teste do wheel em Python 3.13 abriu o launcher Tk oculto e verificou desinstalação preservando WAV; repetição sobre árvore limpa em curso. O Studio instalado usa diretório temporário do sistema para prévias e arquivos de trabalho, possivelmente em C:; assegure espaço e proteção adequados. O teste não equivale a máquina limpa ou inspeção visual.
+
+
+## Streaming DSP e ensaio MDX — 2026-12-08
+
+Perfil de ruído é calculado durante a leitura em blocos (5ba1be0). Render com perfil e máscara usa buffers limitados e temporários por canal quando o processamento integral excederia o orçamento (8d35b06). Cinco regressões verificaram equivalência PCM com render integral, bordas, ordem de operações, canais, cancelamento, fonte alterada e falha de escrita/retomada. return_samples=True continua materializando os arrays; a captura do perfil não tem cancelamento cooperativo próprio. Temporários PCM são escritos em claro no diretório do destino e podem permanecer após falha abrupta. Não há pré-reserva de espaço em disco.
+
+A suíte no checkout de trabalho passou 168 testes em 80,678 s, com um teste de empacotamento pulado. Incluiu arquivos de stems locais não integrados. Benchmark sintético de 5/20 s mono a 8 kHz e FFT256 indicou pico adicional próximo de 1 MiB em cada processo; não é prova para arquivo longo nem métrica de qualidade. Logs em test-output/dsp-stream-final e test-output/dsp-stream-full.
+
+MDX ONNX local foi executado offline através de ferramenta externa em WAV sintético estéreo de 3 s; produziu dois stems finitos, com diferença máxima de 74 unidades PCM entre sua soma quantizada e a entrada. O ensaio não valida integração no adaptador do projeto, separação de voz ou música, nem licença/proveniência oficial dos pesos. Checkpoint BS-RoFormer não foi executado por falta de verificação. Evidências locais em test-output/model-validation.
+
+Não foi encontrada VM Windows limpa disponível. O wheel passou em ambiente virtual no host com Tk oculto; isso não conclui o gate de máquina Windows limpa, inspeção visual e instalação em sistema independente.
