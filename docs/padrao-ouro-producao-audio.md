@@ -51,3 +51,9 @@
 - [ ] Módulo de `declip_local` (spline cúbica) no pré-processamento.
 - [ ] Módulo de sincronia multicâmera `GCC-PHAT` por blocos com correção de *clock drift* e costura exata `i0`.
 - [ ] Fluxo de separação 2/4 stems + mixagem híbrida (Voz fonte A + Banda `no_vocals` fonte B) com escuta de resíduo.
+
+---
+
+## Lição Crítica de Sincronia Áudio × Vídeo (Render por Segmentos)
+- **Bug identificado em produção (*Show Campo de São Bento*, 281 segmentos):** mesmo com o áudio master 100% cravado (`0,0 ms` em `05:00`, `17:30`, `30:00`, `50:00`, `70:00`), cortar segmentos de vídeo com `-t` em segundos decimais e juntar com `ffmpeg concat` acumula arredondamentos de frame (`±1 frame` por corte × 281 cortes = segundos de deriva labial).
+- **Regra obrigatória:** quantizar toda fronteira de corte para **números inteiros exatos de frames** (`f_a = round(t_a * fps)`, `f_b = round(t_b * fps)`) e renderizar cada segmento com **`-frames:v (f_b - f_a)`** exato, garantindo que o quadro `N` caia sempre em `N / fps` do início ao fim.
