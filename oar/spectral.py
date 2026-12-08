@@ -533,6 +533,8 @@ class SpectrogramCache:
             tile_columns=self._tile_columns,
             info=audio_info,
         )
+        if self._check_fingerprint(path) != fp:
+            raise ValueError("Source WAV changed during spectral analysis.")
         self._misses += 1
 
         tile_bytes = len(tile.db_u8)
@@ -566,6 +568,7 @@ class SpectrogramCache:
         if height <= 0:
             raise ValueError("height must be positive.")
 
+        fp = self._check_fingerprint(path)
         audio_info = probe(path) if info is None else info
         if not 0 <= channel < audio_info.channels:
             raise ValueError(
@@ -659,6 +662,8 @@ class SpectrogramCache:
                 for x, (buf, col_base) in enumerate(col_sources):
                     out[row_offset + x] = buf[col_base + b_idx]
 
+        if self._check_fingerprint(path) != fp:
+            raise ValueError("Source WAV changed during spectral analysis.")
         return SpectrogramView(
             channel=channel,
             span=span,

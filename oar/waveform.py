@@ -68,7 +68,7 @@ def _extract_channel_pcm16(pcm16: bytes, channel: int, channels: int) -> array:
     return samples[channel::channels]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WaveformTile:
     """Fixed-grid min/max peak tile for a single channel at a given bucket resolution."""
 
@@ -84,8 +84,14 @@ class WaveformTile:
 
     @property
     def nbytes(self) -> int:
-        """Compact PCM16 min/max payload size in bytes (4 bytes per bucket)."""
-        return self.buckets * 4
+        """Conservative size of the Python objects retained by this peak tile."""
+        return (sys.getsizeof(self)
+                + sum(sys.getsizeof(value) for value in (
+                    self.channel, self.bucket_frames, self.tile_index,
+                    self.start_frame, self.end_frame, self.rate_hz, self.buckets))
+                + sys.getsizeof(self.mins) + sys.getsizeof(self.maxs)
+                + sum(sys.getsizeof(value) for value in self.mins)
+                + sum(sys.getsizeof(value) for value in self.maxs))
 
 
 @dataclass(frozen=True)
@@ -420,6 +426,10 @@ class WaveformCache:
             block_frames=self._block_frames,
             is_cancelled=is_cancelled,
         )
+        _check_cancelled(is_cancelled)
+        if SourceFingerprint.from_path(path) != fp:
+            self.invalidate_path(path)
+            raise ValueError("Source WAV changed during waveform computation.")
         self._misses += 1
 
         tile_bytes = tile.nbytes
@@ -456,6 +466,7 @@ class WaveformCache:
         if span.frames <= 0:
             raise ValueError("span must be non-empty.")
 
+        fingerprint = self._check_fingerprint(path)
         bucket_frames = choose_bucket_frames(span.frames, width)
         tile_buckets = self._tile_buckets
         tile_span_frames = tile_buckets * bucket_frames
@@ -487,6 +498,7 @@ class WaveformCache:
 
         col_min = [_SENTINEL_MIN] * width
         col_max = [_SENTINEL_MAX] * width
+        edge_fragments: dict[int, list[tuple[int, int, int]]] = {}
 
         for x in range(width):
             r0 = (x * span_frames + width - 1) // width
@@ -498,6 +510,17 @@ class WaveformCache:
             f1 = span_start + r1 - 1
             b_start = f0 // bucket_frames
             b_end = f1 // bucket_frames
+            # A coarse bucket may straddle two columns or the viewport edge.
+            # Reuse only whole buckets; group partial fragments by source bucket
+            # so neighboring columns share a bounded read of their boundary.
+            if f0 % bucket_frames:
+                edge_fragments.setdefault(b_start, []).append(
+                    (f0, min(f1 + 1, (b_start + 1) * bucket_frames), x))
+                b_start += 1
+            if (f1 + 1) % bucket_frames and b_end >= b_start:
+                edge_fragments.setdefault(b_end, []).append(
+                    (b_end * bucket_frames, f1 + 1, x))
+                b_end -= 1
 
             c_min = _SENTINEL_MIN
             c_max = _SENTINEL_MAX
@@ -530,9 +553,28 @@ class WaveformCache:
             col_min[x] = c_min
             col_max[x] = c_max
 
+        for fragments in edge_fragments.values():
+            _check_cancelled(is_cancelled)
+            edge_span = SampleSpan(min(lo for lo, _, _ in fragments),
+                                   max(hi for _, hi, _ in fragments))
+            for block in read_blocks(path, span=edge_span, block_frames=self._block_frames):
+                _check_cancelled(is_cancelled)
+                samples = _extract_channel_pcm16(block.pcm16, channel, audio_info.channels)
+                for lo, hi, x in fragments:
+                    start = max(lo, block.start_frame) - block.start_frame
+                    end = min(hi, block.start_frame + block.frames) - block.start_frame
+                    if start < end:
+                        values = samples[start:end]
+                        col_min[x] = min(col_min[x], min(values))
+                        col_max[x] = max(col_max[x], max(values))
+
         if span_frames < width:
             _fill_high_magnification_gaps(col_min, col_max)
 
+        _check_cancelled(is_cancelled)
+        if SourceFingerprint.from_path(path) != fingerprint:
+            self.invalidate_path(path)
+            raise ValueError("Source WAV changed during waveform computation.")
         return WaveformView(
             channel=channel,
             span=span,

@@ -212,10 +212,10 @@ class WaveformEngineTests(unittest.TestCase):
         samples = [((i * 17) % 20000) - 10000 for i in range(frames)]
         wav_path = _write_mono_wav(self.tmp_dir / "pan.wav", samples)
 
-        # tile_buckets=64 -> 1 tile = 64 * 4 = 256 bytes
+        # Peak quota accounts for Python tuples and integers, not PCM16 payload.
         # With span_frames=4096, width=256 -> bucket_frames = 4096 // 1024 = 4
         # tile_span_frames = 64 * 4 = 256 frames -> 16 tiles per viewport
-        cache = WaveformCache(max_bytes=16 * 1024, tile_buckets=64)
+        cache = WaveformCache(max_bytes=256 * 1024, tile_buckets=64)
 
         span_a = SampleSpan(0, 4096)
         view_a = cache.render_view(wav_path, 0, span_a, 256)
@@ -235,16 +235,18 @@ class WaveformEngineTests(unittest.TestCase):
         self.assertGreater(view_b.tiles_hit, 0)
         self.assertGreater(view_b.tiles_missed, 0)
 
-        # LRU max_bytes quota enforcement: 1 tile = 256 bytes, cap at 1024 bytes (4 tiles)
-        small_cache = WaveformCache(max_bytes=1024, tile_buckets=64)
+        # Cap at four conservatively sized tiles.
+        tile, _ = cache.get_or_compute_tile(wav_path, 0, 4, 0)
+        quota = tile.nbytes * 4
+        small_cache = WaveformCache(max_bytes=quota, tile_buckets=64)
         small_cache.render_view(wav_path, 0, SampleSpan(0, 4096), 256)
-        self.assertLessEqual(small_cache.current_bytes, 1024)
+        self.assertLessEqual(small_cache.current_bytes, quota)
         self.assertLessEqual(small_cache.entry_count, 4)
 
         # Re-requesting the earliest tile (tile 0) must miss because it was evicted
         _, was_hit = small_cache.get_or_compute_tile(wav_path, 0, 4, 0)
         self.assertFalse(was_hit)
-        self.assertLessEqual(small_cache.current_bytes, 1024)
+        self.assertLessEqual(small_cache.current_bytes, quota)
 
     def test_external_file_modification_invalidates_cache(self) -> None:
         wav_path = _write_mono_wav(self.tmp_dir / "mutating.wav", [1000] * 1024)
