@@ -58,6 +58,7 @@
 1. **Deriva de `-3,60 s` + repetição de cena em `ffmpeg concat` (281 segmentos):**
    - *Medição real:* cortar segmentos com `-ss` antes de `-i` (keyframe seek) e `-t` decimal acumulou `+86 frames` extras (`-0,20 s` aos `02:30` → **`-3,60 s`** aos `72:00`) e deslocou entradas de câmera em 1–3 s.
    - *Regra obrigatória:* dual-seek exato (`-ss pre -i arq -ss fino`), fronteiras quantizadas em frames inteiros (`f_a`, `f_b`), **`-frames:v (f_b - f_a)`** verificado por segmento e auditoria visual pós-render (`<= 1 frame`).
-2. **Pico artificial de borda (`±3,4 s`) em `GCC-PHAT` com `filtfilt`:**
-   - *Causa:* aplicar `filtfilt` na janela de referência sem apodização (Hann) e sem cortar (`trim`) as pontas de ambos os sinais cria um transiente de borda que domina a normalização `PHAT`, travando o lag nos extremos da janela (`±margin`).
-   - *Regra obrigatória:* janela Hann + `trim` simétrico de `0,5 s` em `ref` e `sig`, rejeição de picos na borda da janela e **validação cruzada em 2 janelas independentes do mesmo clipe (`acordo <= 15 ms`)**.
+3. **Armadilha do `Demucs htdemucs` (`44.100 Hz` nativo → `+8,84%` de aceleração em timeline `48 kHz`):**
+   - *Causa:* o `Demucs` sempre grava os stems em `44,1 kHz`, mesmo recebendo `48 kHz`. Ler os stems sem checar `sr_dem` acelera o áudio em `48000/44100 = +8,84%` (adiantando a voz em `~1 s` a cada 12 s).
+   - *Regra obrigatória:* sempre verificar `sr_dem` e aplicar `scipy.signal.resample_poly(arr, 48000, sr_dem, axis=0)` quando `sr_dem != 48000` (validado em produção: erro labial caiu de `-828 ms` para **`-28,8 ms` / `0,6 frame`**).
+4. **Render por segmentos sem perda de B-frames:** usar `trim=start=...:duration=...,setpts=PTS-STARTPTS,fps=24000/1001` + `-frames:v` + **`-bf 0`** no `h264_nvenc` para zero perda de frames nas emendas do `concat`.
