@@ -1,5 +1,11 @@
 # open-audio-restore
 
+![Ilustração conceitual do open-audio-restore e suas ferramentas de áudio](docs/assets/open-audio-restore.webp)
+
+*Ilustração conceitual: a interface, os exemplos de código e a expressão “zero latency” na imagem não descrevem necessariamente o comportamento atual do aplicativo.*
+
+Veja também o artigo [Captação multicâmera com microfones Hollyland e restauração de áudio](docs/gravacao-multicamera-hollyland.md).
+
 **Capabilities / Capacidades / 功能说明** · [English](docs/capabilities.en.md) · [Português](docs/capabilities.pt-BR.md) · [简体中文](docs/capabilities.zh-CN.md) · [Como colaborar](CONTRIBUTING.md)
 
 Um restaurador de áudio **local, gratuito, código aberto e não destrutivo para Windows**, focado em recuperar clareza de voz, editar regiões no espectrograma, corrigir gravações problemáticas e equilibrar voz e instrumentos — tudo rodando no seu próprio computador, sem nuvem, sem upload e sem sobrescrever o arquivo original.
