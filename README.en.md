@@ -1,0 +1,83 @@
+# open-audio-restore
+
+![Conceptual illustration of open-audio-restore and its audio tools](docs/assets/open-audio-restore.webp)
+
+*The interface and code in this illustration are conceptual; “zero latency” is not a product guarantee.*
+
+[English](README.en.md) · [Português](README.md) · [简体中文](README.zh-CN.md) · [Capabilities](docs/capabilities.en.md) · [Contributing](CONTRIBUTING.md)
+
+See also [Multicamera recording with Hollyland microphones](docs/recording-multicamera-hollyland.en.md).
+
+open-audio-restore is a free, open-source, non-destructive Windows audio restoration project. Its goal is to make speech clearer, inspect and edit spectral regions, and eventually help rebalance vocal and instrumental material. Processing runs locally and preserves the original recording.
+
+## What we are building
+
+Real recordings can contain background noise, narrow hums, clipped voice, faint instruments or channels that require separate treatment. The project aims to make each processing step audible, measurable and comparable, including listening to the removed residual.
+
+Priorities:
+
+1. **Restore dialogue and speech:** per-channel noise profiles, smooth time-frequency editing, residual listening, strength controls and optional local AI subject to validation.
+2. **Balance voice and music:** investigate aligned vocal/accompaniment stems, clipping repair and remixing. These capabilities require separate models and listening tests.
+3. **Integrity and privacy:** local processing, no implicit downloads, non-destructive projects and output without overwriting the source.
+
+## Available today
+
+- **PCM16 WAV block reading and bit-exact L/R split:** mono or stereo input, Unicode paths and truncation detection.
+- **Navigable spectrogram and waveform:** per-channel caching, overview, zoom, pan, selection and display-only vertical scale. Single-sample peaks and antiphase channels are preserved separately.
+- **Profile denoising, spectral masks and residual:** versioned channel profiles, smooth rectangular spectral gain, overlap-add reconstruction and cooperative cancellation. The residual is `original − treated`.
+- **Projects and history:** atomic `.oar.json` save, persistent markers and regions, legacy migration, editing undo/redo and rejection of embedded export paths. Undo history is session-only.
+- **Local AI foundation and benchmarks:** model manifest verification and a speech adapter/fallback exist as foundations. Bundled example hashes are placeholders: actual models and their licenses must be verified and evaluated before claiming working AI enhancement.
+
+A historical 60-minute spectrogram benchmark reported 1.09 s cold open, 61.8 ms cached zoom p95 and 11.9 MiB traced peak. A separate synthetic waveform pan benchmark reported p95 101.24 ms on the measured workload. These are different tests, not guarantees of Studio responsiveness; see [validation](docs/continuation-validation.md).
+
+## Usage
+
+Run from the repository root with Python 3.12+. FFmpeg must be on `PATH` for `audio.py spectrum`.
+
+### Windows Studio
+
+Open **Abrir Studio.cmd** or run:
+
+```powershell
+python studio.py
+```
+
+Open mono/stereo PCM16 WAV, navigate the overview and spectrogram or waveform, zoom to a frame selection, create/rename/delete/listen/export regions, apply profile noise reduction or a spectral mask, compare original/treated/residual, and undo/redo edits. Save or reopen `.oar.json` projects and export to a new WAV. The current UI labels are in Portuguese.
+
+### CLI
+
+```powershell
+python audio.py split entrada.wav canais
+python audio.py spectrum entrada.wav espectrogramas
+python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 0.8 --db 12
+python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 0.8 --db 12 --residual residuo.wav
+```
+
+### Tests and benchmark
+
+```powershell
+python -m unittest discover -s tests -v
+python test_audio.py
+python -m benchmarks.run --out test-output/bench-local
+```
+
+## Roadmap
+
+| Milestone | Scope | State |
+|---|---|---|
+| P0 | Reproducible baseline and seeded fixtures | Foundation available |
+| P1 | Block reading, bit-exact split and navigation | Implemented; performance validation continues |
+| P2 | Profiles, masks, residual, projects and history | Implemented; integrated testing continues |
+| P3 | Local speech AI | Adapter foundation; real weights and evaluation pending |
+| P4 | Windows portable build, CI and beta | Planned |
+| P5 | Two stems, clipping repair and balanced remix | Research and validation pending |
+
+See the [engineering plan](docs/superpowers/plans/2026-12-07-open-audio-restore.md), [consolidated plan](docs/superpowers/plans/2026-12-08-arquitetura-seguranca-orquestracao.md), and [validation report](docs/continuation-validation.md).
+
+## Contributing
+
+We welcome contributions in audio, DSP, local AI, listening tests, benchmarking and Windows packaging. Read [CONTRIBUTING.md](CONTRIBUTING.md) for architecture, open areas, privacy and quality rules. Use authorized or synthetic recordings and avoid committing private audio.
+
+## License
+
+MIT. Preserve the copyright notice and license when redistributing.

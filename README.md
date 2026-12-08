@@ -1,34 +1,110 @@
 # open-audio-restore
 
-**Capabilities / Capacidades / 功能说明** · [English](docs/capabilities.en.md) · [Português](docs/capabilities.pt-BR.md) · [简体中文](docs/capabilities.zh-CN.md)
+[English](README.en.md) · [Português](README.md) · [简体中文](README.zh-CN.md)
 
-Each guide covers current features, the planned restoration workflow and research directions.
+![Ilustração conceitual do open-audio-restore e suas ferramentas de áudio](docs/assets/open-audio-restore.webp)
 
-[Plano de engenharia](docs/superpowers/plans/2026-12-07-open-audio-restore.md) · [Prompt de execução para os agentes](docs/superpowers/plans/2026-12-07-open-audio-restore-handoff.md)
+*Ilustração conceitual: a interface, os exemplos de código e a expressão “zero latency” na imagem não descrevem necessariamente o comportamento atual do aplicativo.*
 
-Execute na raiz do repositório. Use o Python existente e, para os PNGs, o FFmpeg já presente no PATH.
+Artigo sobre captação multicâmera com microfones Hollyland: [Português](docs/gravacao-multicamera-hollyland.md) · [English](docs/recording-multicamera-hollyland.en.md) · [简体中文](docs/recording-multicamera-hollyland.zh-CN.md).
+
+**Capabilities / Capacidades / 功能说明** · [English](docs/capabilities.en.md) · [Português](docs/capabilities.pt-BR.md) · [简体中文](docs/capabilities.zh-CN.md) · [Como colaborar](CONTRIBUTING.md)
+
+Um restaurador de áudio **local, gratuito, código aberto e não destrutivo para Windows**, focado em recuperar clareza de voz, editar regiões no espectrograma, corrigir gravações problemáticas e equilibrar voz e instrumentos — tudo rodando no seu próprio computador, sem nuvem, sem upload e sem sobrescrever o arquivo original.
+
+---
+
+## Nossa intenção e o que estamos construindo
+
+Gravações reais quase sempre chegam com problemas difíceis: ruído de fundo constante, zumbidos em frequências específicas, **voz muito alta e estourando (*clipping*) enquanto os instrumentos ficam baixos**, ou canais estéreo que precisam ser tratados separadamente.
+
+Nossa intenção com o **open-audio-restore** é construir uma ferramenta transparente, auditável e colaborativa — com base em Python puro e extensões opcionais de IA local (ONNX Runtime CPU) — onde cada etapa do áudio possa ser **ouvida, medida e comparada** (incluindo ouvir exatamente o resíduo que foi removido).
+
+### Prioridades do produto
+1. **Restaurar diálogo e voz:** redução por perfil espectral por canal, edição de regiões tempo-frequência com bordas suaves, escuta do resíduo (`original − tratado`), controle de intensidade e IA local opcional com fallback clássico offline.
+2. **Equilibrar voz e música (2 stems):** separar voz musical e acompanhamento em faixas alinhadas para tratar voz estourada (*de-clipping*/limpeza) e ajustar o volume relativo entre voz e instrumentos de forma agradável.
+3. **Integridade e privacidade:** processamento 100% local, zero downloads implícitos, escrita atômica sem sobrescrever arquivos e projetos `.oar.json` não destrutivos.
+
+---
+
+## O que já está pronto hoje
+
+Todo o motor central vive em `oar/` usando apenas a **biblioteca padrão do Python 3** (sem dependências externas obrigatórias):
+
+- **Leitura WAV PCM16 por blocos e `split` bit-exato (`oar/audio_io.py`, `oar/timeline.py`):** leitura limitada por bloco com detecção de truncamento, suporte a espaços/Unicode e separação L/R em passagem única com publicação atômica sem sobrescrita.
+- **Espectrograma e Waveform navegáveis (`oar/spectral.py`, `oar/waveform.py`):**
+  - FFT real empacotada em Python puro com grade globalmente ancorada, cache LRU por canal com invalidação automática por fingerprint e troca de paleta sem recomputar FFT.
+  - Visão geral min/max por canal com preservação de impulso de 1 amostra, antífase por canal, zoom na seleção, clique para navegar e zoom vertical apenas de exibição.
+  - **Benchmark validado em WAV estéreo de 60 min (48 kHz, 659 MiB):** abertura fria em **1,09 s**, zoom em cache p95 em **61,8 ms** e pico de RAM em **11,9 MiB**.
+- **Restauração por perfil, máscara espectral e resíduo (`oar/profile.py`, `oar/render.py`):**
+  - Perfil de ruído versionado por canal, máscara retangular tempo-frequência com bordas cossenoides suaves, reconstrução overlap-add com erro unitário `< 1e-5`, exportação alinhada de `tratado` e `resíduo` (`original − tratado`) e cancelamento cooperativo.
+- **Projetos `.oar.json`, Regiões e Desfazer/Refazer (`oar/project.py`, `oar/history.py`):**
+  - Salvamento transacional, marcadores e regiões persistentes (mesmo `SampleSpan` para seleção, escuta e exportação), migração de projetos legados, histórico não destrutivo (`EditHistory`) e rejeição de caminhos de exportação embutidos no projeto.
+- **Fundação de IA local offline e Benchmarks (`oar/jobs.py`, `oar/models.py`, `oar/backends/voice.py`, `benchmarks/`):**
+  - Controlador de jobs em segundo plano, manifesto de modelo com verificação offline de SHA-256, adaptador de fala com compensação de atraso, proteção contra `NaN`/`Inf`, mistura dry/wet, modos estéreo explícitos e fallback clássico offline + harness de benchmark repetível por semente.
+
+---
+
+## Como usar
+
+Execute na raiz do repositório com **Python 3.12+** (e **FFmpeg** no `PATH` apenas para `audio.py spectrum`).
+
+### Interface Windows (Studio)
+
+Abra **Abrir Studio.cmd** ou execute:
 
 ```powershell
-rtk proxy python audio.py spectrum entrada.wav espectrogramas
-rtk proxy python audio.py split entrada.wav canais
-rtk proxy python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 0.8 --db 12
-rtk proxy python test_audio.py
+python studio.py
 ```
 
-A entrada é WAV PCM de 16 bits, mono ou estéreo. Split exige estéreo e salva L.wav e R.wav sem recodificar as amostras. Spectrum salva um PNG com legenda para cada canal. Denoise usa um intervalo de somente ruído (em segundos) no próprio arquivo e calcula um perfil por canal. A redução usa FFT de 2048, janela Hann, salto 512 e reconstrução com sobreposição normalizada. A saída mantém taxa, canais, contagem de amostras e formato PCM, sem sobrescrever arquivos. Os WAVs processados são carregados na memória. PNG é uma visualização estática. Os testes usam tons e ruído estacionário sintético.
+No Studio você pode:
+- Abrir um WAV PCM16 (mono ou estéreo) e navegar pela **visão geral min/max** e pelo detalhe em **Espectrograma** ou **Waveform**.
+- Usar **Zoom + / Zoom - / Zoom seleção / Ver tudo**, arrastar no gráfico para selecionar um trecho em frames inteiros e gerenciar **Regiões** (criar, selecionar, renomear, excluir, ouvir e exportar).
+- Aplicar **Reduzir ruído** (por perfil) ou **Aplicar máscara** (banda de frequência + ganho em dB), cancelar processamentos longos e comparar **Ouvir antes**, **Ouvir depois** e **Ouvir resíduo**.
+- Usar **Desfazer / Refazer** (`Ctrl+Z` / `Ctrl+Y`), **Salvar/Abrir projeto (`.oar.json`)** e **Salvar WAV** sem sobrescrever o original.
 
-## Contribuições
+### Linha de comando (CLI)
 
-Contribuições são bem-vindas via issues e pull requests. Descreva o caso de uso e rode o teste WAV antes de enviar mudanças. Use arquivos sintéticos ou amostras que você tenha autorização para compartilhar.
+```powershell
+python audio.py split entrada.wav canais
+python audio.py spectrum entrada.wav espectrogramas
+python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 0.8 --db 12
+python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 0.8 --db 12 --residual residuo.wav
+```
+
+### Testes e benchmark
+
+```powershell
+python -m unittest discover -s tests -v
+python test_audio.py
+python -m benchmarks.run --out test-output/bench-local
+```
+
+---
+
+## Roadmap aberto (como vamos evoluir)
+
+| Marco | Escopo | Status |
+|---|---|---|
+| **P0** | Baseline reproduzível, fixtures por semente e harness JSON | Concluído (`benchmarks/`) |
+| **P1** | Leitura por blocos, `split` bit-exato, espectrograma + visão geral min/max navegável | Concluído |
+| **P2** | Perfil por canal, máscara tempo-frequência, resíduo, projetos `.oar.json`, regiões e undo/redo | Concluído |
+| **P3** | IA local para fala (manifesto SHA-256, adaptador, fallback clássico) + avaliação DeepFilterNet / DPDFNet2 | Fundação concluída · avaliação de pesos aberta |
+| **P4** | Build portátil Windows, CI automatizado, `THIRD-PARTY-NOTICES` e release beta | Planejado |
+| **P5** | Separação voz musical + acompanhamento (2 stems), *de-clipping* de voz estourada e remix equilibrado | Próximo foco prático |
+
+O plano completo de engenharia está documentado em [docs/superpowers/plans/2026-12-07-open-audio-restore.md](docs/superpowers/plans/2026-12-07-open-audio-restore.md).
+
+---
+
+## Quer colaborar com a gente?
+
+Procuramos colaboradores interessados em áudio, DSP, IA local e ferramentas abertas — seja com código, benchmarks, testes de escuta ou empacotamento Windows.
+
+Veja o guia completo em **[CONTRIBUTING.md](CONTRIBUTING.md)** com a arquitetura dos módulos, áreas abertas (como *de-clipping*, separação em 2 stems e modelos ONNX CPU) e regras de privacidade e qualidade.
+
+---
 
 ## Licença
 
 MIT. Preserve o aviso de copyright e a licença ao redistribuir o código.
-
-## Interface Windows
-
-Abra **Abrir Studio.cmd** ou execute `python studio.py` na raiz. Use **Abrir WAV**, arraste no espectrograma um trecho com apenas ruído (ou informe início e fim em segundos) e clique em **Reduzir ruído**. Compare **Ouvir antes** e **Ouvir depois**, depois use **Salvar WAV** para criar outro arquivo. A interface usa Tkinter e winsound do Python para Windows e o FFmpeg existente no PATH. A reprodução começa do início de cada versão.
-
-### Perfil de redução
-
-O filtro suaviza o ganho entre frequências vizinhas e entre janelas consecutivas. Ele reage rapidamente a aumentos de energia e aplica mais atenuação gradualmente, para reduzir mudanças bruscas sem atrasar o início de sílabas. A redução usa um trecho de ruído relativamente estável. Para interferência de música ou outras vozes, avalie separação de fontes como etapa independente.

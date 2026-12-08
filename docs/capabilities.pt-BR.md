@@ -2,48 +2,31 @@
 
 [English](capabilities.en.md) · [Português](capabilities.pt-BR.md) · [简体中文](capabilities.zh-CN.md) · [README do repositório](../README.md)
 
-O open-audio-restore é uma ferramenta local para Windows que ajuda a limpar gravações, analisar o áudio por canal e recuperar a inteligibilidade da fala em materiais ruidosos. Esta página apresenta o que já funciona, as capacidades previstas e as áreas que ainda serão pesquisadas.
+O open-audio-restore é uma ferramenta local para Windows que ajuda a limpar gravações e analisar áudio por canal. O projeto está em desenvolvimento: as funcionalidades abaixo são separadas dos objetivos que ainda exigem implementação ou validação.
 
 ## Já disponível
 
-- Abrir WAV PCM de 16 bits, mono ou estéreo, e gerar um espectrograma separado para cada canal.
-- Selecionar na interface Windows um intervalo com apenas ruído, pelo espectrograma ou pelos campos de início e fim. Reduzir ruído de fundo relativamente estável com um perfil calculado por canal.
-- Ouvir o áudio original e o tratado a partir do início de cada arquivo. Salvar um novo WAV, preservando o original, a taxa de amostragem e as contagens de canais e amostras.
-- Exportar os canais esquerdo e direito como WAVs mono separados pela linha de comando, preservando todas as amostras PCM.
-- Usar a CLI para gerar espectrogramas, separar canais e reduzir ruído por perfil.
+- Abrir WAV PCM16 mono ou estéreo, com leitura em blocos e split L/R bit-exato pela linha de comando.
+- Navegar pelo espectrograma por canal e pela visão geral e detalhe de waveform, com zoom, pan e seleção em frames.
+- Aprender perfil de ruído por canal, aplicar redução e máscara espectral localizada, comparar o mesmo trecho e ouvir o resíduo (`original − tratado`).
+- Criar, selecionar, renomear e excluir regiões e marcadores; salvar e reabrir projetos `.oar.json`. O histórico não destrutivo oferece desfazer/refazer durante a sessão.
+- Exportar WAV para um novo destino sem sobrescrever o original. O projeto salva a revisão ativa, mas não persiste a pilha de desfazer entre sessões.
+- Usar a CLI para espectrogramas, separação de canais e redução de ruído por perfil. O comando de espectrograma requer FFmpeg no PATH.
 
-## Previsto para o fluxo completo de restauração
+O processamento clássico funciona localmente. As leituras são limitadas por bloco, mas o render atual ainda pode acumular o intervalo solicitado em memória. O desempenho depende do arquivo, da operação e do computador; consulte o [relatório de validação](continuation-validation.md).
 
-### Analisar e editar gravações
+## Em desenvolvimento ou avaliação
 
-- Navegar pelo espectrograma de cada canal com zoom e deslocamento para localizar zumbido, chiado, assobios, estalos de boca e outras interferências. Relacionar o que aparece no gráfico à posição na gravação.
-- Selecionar uma região de tempo e frequência e ajustar seu ganho com bordas suaves. Isso permite tratar um zumbido estreito ou assobio isolado, preservando as frequências fora da região selecionada.
-- Ler gravações longas em blocos e manter em cache o espectrograma da área visível. Ampliar as entradas para PCM24, WAV float32 e FLAC conforme os testes de formato.
-- Rotear canais de forma explícita, com divisão e troca L/R, escuta isolada e mixagem controlada para menos canais. Essas operações atuam sobre os canais que já foram gravados.
+- **IA para fala:** existe uma fundação para manifestos, adaptadores e fallback clássico, mas os manifestos de desenvolvimento usam hashes ilustrativos. Pesos, licenças, inferência real e qualidade auditiva ainda precisam de validação antes de apresentar IA como recurso aprovado.
+- **Vocal e acompanhamento:** separação em dois stems, escuta isolada e remix são objetivos sujeitos a modelo verificável e ensaio técnico e perceptivo. Os experimentos descritos no [diário](experiments-log.md) não demonstram que o recurso esteja pronto no aplicativo.
+- **Formatos adicionais e escala:** PCM24, WAV float32 e FLAC, bem como render e inferência com memória limitada ao longo de todo o processamento, exigem implementação e testes.
+- **Sincronização multicâmera:** medir e corrigir drift entre gravadores ainda depende de ferramenta externa. O artigo sobre [captação Hollyland](gravacao-multicamera-hollyland.md) descreve um fluxo de análise e prevenção.
+- **Distribuição:** build portátil, instalação em Windows limpo, inventário de dependências e release beta ainda exigem validação.
 
-### Limpar e recuperar a voz
+## Limites de restauração
 
-- Aprender e reutilizar um perfil de ruído com sua taxa de amostragem, disposição de canais e parâmetros de análise. Ajustar a intensidade da redução para equilibrar ruído residual e clareza da fala.
-- Adicionar tratamento de voz por IA local, como opção para fundos variáveis, entre eles ventilador, ruído de ambiente e trânsito. Medir inteligibilidade, preservação de consoantes e artefatos antes de aprovar um modelo.
-- Comparar o mesmo trecho antes e depois, com reprodução sincronizada e ajuste opcional de volume. Ouvir o sinal removido para perceber se respirações, sílabas ou outros sons desejados estão se perdendo.
-- Salvar um projeto não destrutivo com seleções e parâmetros. Reabrir a sessão, revisar o resultado e exportar um WAV separado. Mostrar progresso e permitir cancelamento em processamentos longos.
+Redução de ruído por perfil não garante eliminar reverberação, filtro pente ou clipping. Tampouco separa vozes já somadas. Sinal ausente ou severamente distorcido só pode ser estimado, sem garantia de recuperação fiel. O resultado deve ser escutado em contexto, incluindo o resíduo e as partes de fala mais frágeis.
 
-### Separar voz de música
+## Como validar e colaborar
 
-- Estimar duas faixas alinhadas a partir de uma gravação misturada, vocal e acompanhamento. Ouvir cada faixa isoladamente, silenciá-la, comparar os resultados e exportar as duas em WAV com a mesma duração.
-- Medir quanto do acompanhamento vazou para o vocal e quanto da voz ficou no acompanhamento. Isso ajuda a preparar bases instrumentais e recuperar um vocal mais utilizável de uma mixagem existente.
-
-## Aplicações
-
-- **Podcasts, entrevistas e treinamentos:** reduzir ruído de fundo e melhorar a inteligibilidade da fala.
-- **Cinema, vídeo e documentário:** limpar diálogos captados em locação, analisar microfones gravados em canais estéreo separados e tratar interferências pontuais.
-- **Acervos e gravações pessoais:** recuperar inteligibilidade em material ruidoso, mantendo a gravação original para comparação.
-- **Música e produção:** inspecionar problemas de frequência, rotear canais e preparar faixas de vocal ou acompanhamento.
-
-## Pesquisa após os marcos planejados
-
-Redução de reverberação, reparo de clipping, separação de pessoas falando ao mesmo tempo, quatro ou mais faixas musicais, plugins para DAWs e processamento em tempo real do áudio do sistema são linhas de pesquisa. Cada uma precisa de um benchmark próprio antes de ser lançada. A restauração pode melhorar o áudio que ainda está presente na gravação. Quando a fala ou algum detalhe do sinal foi apagado, sofreu clipping severo ou deixou de ser captado, qualquer reconstrução é uma estimativa.
-
-## Como vamos validar os resultados
-
-O projeto vai usar WAVs sintéticos e gravações autorizadas com referências conhecidas, escuta comparativa alinhada e medições de clareza, artefatos, vazamento entre fontes, memória e tempo de processamento. A primeira versão planejada prioriza o processamento local no Windows. As metas de qualidade se aplicam ao material, às versões dos modelos e ao hardware testados.
+Execute `python -m unittest discover -s tests -v` e `python test_audio.py` na raiz. O projeto usa fixtures sintéticas, gravações autorizadas e avaliação de áudio; testes automatizados não substituem escuta. Antes de contribuir, consulte [CONTRIBUTING.md](../CONTRIBUTING.md), o [guia de arquitetura](COLABORACAO-ARQUITETURA.md) e o [plano de engenharia](superpowers/plans/2026-12-08-arquitetura-seguranca-orquestracao.md).
