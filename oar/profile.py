@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 
 from oar.audio_io import DEFAULT_BLOCK_FRAMES, probe, read_blocks
-from oar.spectral import StftConfig
+from oar.spectral import SourceFingerprint, StftConfig
 from oar.timeline import AudioInfo, SampleSpan
 
 PROFILE_SCHEMA_VERSION = 1
@@ -275,8 +275,16 @@ def learn_profile(
             f"Noise profile needs at least {cfg.fft_size / audio_info.rate_hz:.3f} seconds."
         )
 
+    fingerprint = SourceFingerprint.from_path(path)
     channel_samples = [array("h") for _ in range(audio_info.channels)]
+    window = hann_window(cfg.fft_size)
+    offset_count = (span.frames - cfg.fft_size) // cfg.hop_size + 1
+    powers = [[0.0] * cfg.fft_size for _ in range(audio_info.channels)]
+    read_frames = 0
+    processed = 0
     for block in read_blocks(path, span=span, block_frames=DEFAULT_BLOCK_FRAMES):
+        if block.rate_hz != audio_info.rate_hz or block.channels != audio_info.channels:
+            raise ValueError("Source WAV format changed while learning noise profile.")
         samples = array("h")
         samples.frombytes(block.pcm16)
         if sys.byteorder != "little":
@@ -286,30 +294,28 @@ def learn_profile(
         else:
             channel_samples[0].extend(samples[0::2])
             channel_samples[1].extend(samples[1::2])
+        read_frames += block.frames
+        offset = 0
+        while offset + cfg.fft_size <= len(channel_samples[0]):
+            for ch, channel in enumerate(channel_samples):
+                bins = fft_complex(
+                    [sample * weight for sample, weight in zip(
+                        channel[offset : offset + cfg.fft_size], window)],
+                    cfg.fft_size,
+                )
+                for i, value in enumerate(bins):
+                    powers[ch][i] += abs(value) ** 2 / offset_count
+            offset += cfg.hop_size
+            processed += 1
+        if offset:
+            for channel in channel_samples:
+                del channel[:offset]
 
-    window = hann_window(cfg.fft_size)
-    offsets = range(0, span.frames - cfg.fft_size + 1, cfg.hop_size)
-    offset_count = len(offsets)
-
-    power_bins: list[tuple[float, ...]] = []
-    for samples in channel_samples:
-        if len(samples) != span.frames:
-            raise ValueError("Truncated WAV data while learning noise profile.")
-        profile = [0.0] * cfg.fft_size
-        for offset in offsets:
-            bins = fft_complex(
-                [
-                    sample * weight
-                    for sample, weight in zip(
-                        samples[offset : offset + cfg.fft_size],
-                        window,
-                    )
-                ],
-                cfg.fft_size,
-            )
-            for i, value in enumerate(bins):
-                profile[i] += abs(value) ** 2 / offset_count
-        power_bins.append(tuple(profile))
+    if read_frames != span.frames or processed != offset_count:
+        raise ValueError("Truncated WAV data while learning noise profile.")
+    if SourceFingerprint.from_path(path) != fingerprint:
+        raise ValueError("Source WAV changed while learning noise profile.")
+    power_bins = [tuple(channel) for channel in powers]
 
     warnings: list[str] = []
     if span.frames < 4 * cfg.fft_size:
