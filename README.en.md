@@ -20,7 +20,11 @@ open-audio-restore is a free, open-source, non-destructive Windows audio restora
 
 Run the installer and open **Open Audio Restore** from the Start menu. Python is included. This unsigned beta was tested on the development host and a GitHub-hosted Windows Server 2022 virtual machine. [Installation guide](docs/windows-installation.md#install-on-windows).
 
-![Installed Studio with stereo overview, spectrogram and processing panel](docs/assets/windows-beta-en.jpg)
+![Installed Studio with overview, spectrogram and processing panel](docs/assets/studio-current-en.png)
+
+The installed Studio shows a synthetic audio spectrogram, noise reduction and spectral mask controls. **Export MP4** is next to the language selector.
+
+[View the MP4 export result](docs/assets/studio-mp4-export.png).
 
 *The installed Studio with a synthetic stereo WAV. The overview sits above the spectrogram and the processing panel is on the right.*
 
@@ -30,7 +34,7 @@ Run the installer and open **Open Audio Restore** from the Start menu. Python is
 - **Projects and history** support saving, reopening, undo, redo and exporting a new WAV.
 - **Language** switches the interface between Portuguese, English and Simplified Chinese.
 
-[Portuguese screenshot](docs/assets/windows-beta-pt-BR.jpg) · [Simplified Chinese screenshot](docs/assets/windows-beta-zh-CN.jpg)
+[Portuguese screenshot](docs/assets/studio-current-pt-BR.png) · [Simplified Chinese screenshot](docs/assets/studio-current-zh-CN.png)
 
 ## What we are building
 

@@ -24,7 +24,11 @@ Um restaurador de áudio **local, gratuito, código aberto e não destrutivo par
 
 Execute o instalador e abra **Open Audio Restore** no menu Iniciar. O pacote inclui Python. O instalador foi testado na máquina de desenvolvimento e em uma máquina virtual Windows Server 2022 hospedada pelo GitHub. O instalador não possui assinatura digital. [Guia de instalação](docs/windows-installation.md#instalar).
 
-![Studio instalado com visão geral estéreo, espectrograma e painel de tratamento em português](docs/assets/windows-beta-pt-BR.jpg)
+![Studio instalado com visão geral, espectrograma e painel de tratamento em português](docs/assets/studio-current-pt-BR.png)
+
+O Studio instalado com áudio sintético mostra o espectrograma e os controles de redução de ruído e máscara espectral. O botão **Exportar MP4** fica ao lado do seletor de idioma.
+
+[Abrir a tela de resultado da exportação MP4](docs/assets/studio-mp4-export.png). A amostra preservou os 75 quadros e exibiu 0 ms de desvio detectado.
 
 *Studio em português com um WAV sintético estéreo aberto. A visão geral fica acima do espectrograma e o painel de tratamento aparece à direita.*
 
@@ -34,11 +38,11 @@ Execute o instalador e abra **Open Audio Restore** no menu Iniciar. O pacote inc
 - **Projetos e histórico** permitem salvar e reabrir projetos, desfazer ou refazer edições e exportar para um novo WAV.
 - **Idioma** alterna os menus entre português, inglês e chinês simplificado.
 
-![Studio instalado exibindo os menus em inglês](docs/assets/windows-beta-en.jpg)
+![Studio instalado exibindo os menus em inglês](docs/assets/studio-current-en.png)
 
 *Interface em inglês com o mesmo arquivo de teste.*
 
-![Studio instalado exibindo os menus em chinês simplificado](docs/assets/windows-beta-zh-CN.jpg)
+![Studio instalado exibindo os menus em chinês simplificado](docs/assets/studio-current-zh-CN.png)
 
 *Interface em chinês simplificado com o mesmo arquivo de teste.*
 
@@ -81,7 +85,7 @@ Para executar a partir do código-fonte, use **Python 3.12+** na raiz do reposit
 
 Use **Idioma**, no cabeçalho, para alternar entre **Português**, **English** e **简体中文**. Veja a nova bancada de edição no [guia visual do Studio](DESIGN.md).
 
-![Studio instalado em português](docs/assets/windows-beta-pt-BR.jpg)
+![Studio instalado em português](docs/assets/studio-current-pt-BR.png)
 
 Abra **Abrir Studio.cmd** ou execute:
 
