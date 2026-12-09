@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [Português](README.md) · [简体中文](README.zh-CN.md)
 
-[下载 Windows x64 Studio 安装程序](https://github.com/theobarros22/open-audio-restore/releases) · [安装与构建指南](docs/windows-installation.md#在-windows-上安装)
+[下载 Windows x64 Studio 安装程序](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.2/OpenAudioRestore-0.2.0-beta.2-windows-x64-setup.exe) · [安装与构建指南](docs/windows-installation.md#在-windows-上安装)
 
 ![open-audio-restore 音频工具概念图](docs/assets/open-audio-restore.webp)
 
@@ -18,7 +18,7 @@ open-audio-restore 是面向 Windows 的免费、开源、本地非破坏性音�
 
 [查看葡萄牙语、英语和中文工具截图](docs/ferramentas-studio-trilingue.md#简体中文) · [Open Capture 界面对比](docs/open-capture.md)
 
-[**下载 Windows x64 安装程序 — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [发布说明与 SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
+[**下载 Windows x64 安装程序 — 0.2.0 beta 2**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.2/OpenAudioRestore-0.2.0-beta.2-windows-x64-setup.exe) · [发布说明与 SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.2)
 
 运行安装程序，然后从「开始」菜单打开 **Open Audio Restore**。安装包包含 Python。此未签名测试版已在开发机和 GitHub 托管的 Windows Server 2022 虚拟机上测试。[安装指南](docs/windows-installation.md#在-windows-上安装)。
 

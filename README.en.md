@@ -2,7 +2,7 @@
 
 ![Conceptual illustration of open-audio-restore and its audio tools](docs/assets/open-audio-restore.webp)
 
-[Download the Windows x64 Studio installer](https://github.com/theobarros22/open-audio-restore/releases) · [Installation and build guide](docs/windows-installation.md#install-on-windows)
+[Download the Windows x64 Studio installer](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.2/OpenAudioRestore-0.2.0-beta.2-windows-x64-setup.exe) · [Installation and build guide](docs/windows-installation.md#install-on-windows)
 
 *The interface and code in this illustration are conceptual; “zero latency” is not a product guarantee.*
 
@@ -16,7 +16,7 @@ open-audio-restore is a free, open-source, non-destructive Windows audio restora
 
 [See the tools in Portuguese, English and Chinese](docs/ferramentas-studio-trilingue.md#english) · [Open Capture visual comparison](docs/open-capture.md)
 
-[**Download Windows x64 installer — beta 0.2.0**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.1/OpenAudioRestore-0.2.0-beta.1-windows-x64-setup.exe) · [Release notes and SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.1)
+[**Download Windows x64 installer — 0.2.0 beta 2**](https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.2/OpenAudioRestore-0.2.0-beta.2-windows-x64-setup.exe) · [Release notes and SHA-256](https://github.com/theobarros22/open-audio-restore/releases/tag/v0.2.0-beta.2)
 
 Run the installer and open **Open Audio Restore** from the Start menu. Python is included. This unsigned beta was tested on the development host and a GitHub-hosted Windows Server 2022 virtual machine. [Installation guide](docs/windows-installation.md#install-on-windows).
 
