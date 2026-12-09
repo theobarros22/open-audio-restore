@@ -6,7 +6,7 @@
 | Mix sources | Phase-corrected console recording for vocals, console and stage-camera recordings for instruments |
 | Separation | Local Demucs `htdemucs`, four stems, with contextual padding |
 | Mastering target | −14 LUFS integrated, true peak at or below −1 dBTP |
-| Evidence | Two approved 20-second comparisons. Full remix and its verification remain pending at this checkpoint. |
+| Evidence | Two approved 20-second comparisons and one verified full PCM24 master. |
 
 ## Português
 
@@ -34,7 +34,13 @@ The test used source recordings and an audited timeline. Console audio provided 
 | 30:00 approved remix | −14.0 LUFS | −1.2 dBTP | 960,000 frames |
 | Original WAV versus audio embedded in the v4 MP4 | — | — | 11 windows, 0.0 ms detected lag |
 
-The last row validates the timing reference. The final remix needs its own checks. Correlation with the muxed track measures offset and drift. It does not measure visual lip sync. The sample results do not establish loudness or true peak for the whole concert.
+**Full master.** An independent EBU R128 scan of the exported WAV measured **−14.0 LUFS integrated** and **−1.1 dBTP**. The stereo PCM24 export contains **214,798,584 frames at 48 kHz**. Direct comparison with the AAC already embedded in the v4 MP4 found **0 ms detected offset** in 11 eight-second windows from 00:10 to 74:15, at 12 kHz correlation resolution. This measurement checks alignment to the video's existing soundtrack. Visual lip sync is a separate check.
+
+**Master completo.** O WAV exportado mediu −14,0 LUFS integrados e −1,1 dBTP. A comparação direta com o áudio do vídeo v4 encontrou 0 ms de desvio detectado em 11 janelas.
+
+**完整母带。** 导出的 WAV 实测为 −14.0 LUFS（综合响度）和 −1.1 dBTP。在 11 个时间窗口中，与 v4 视频内嵌音轨对比，未检测到时间偏移。
+
+The float premix contained isolated high transients. The final true-peak measurement was taken after oversampled limiting, the return to 48 kHz and PCM24 export. Six saved console blocks were reused after a restart. All 38 console blocks and 37 stage-camera clips contributed to the completed render.
 
 ```sh
 ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate,channels,duration_ts -of json master.wav
