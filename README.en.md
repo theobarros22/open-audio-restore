@@ -54,7 +54,7 @@ A historical 60-minute spectrogram benchmark reported 1.09 s cold open, 61.8 ms 
 
 ## Usage
 
-Run from the repository root with Python 3.12+. FFmpeg must be on `PATH` for `audio.py spectrum`.
+Run from the repository root with Python 3.12+. `audio.py spectrum` uses FFmpeg. MP4 export requires both `ffmpeg` and `ffprobe` on `PATH`.
 
 ### Windows Studio
 
@@ -67,6 +67,8 @@ python studio.py
 Use **Language** in the Studio header to switch between Portuguese, English and Simplified Chinese. See the [Studio design guide and screenshots](DESIGN.md).
 
 Open mono/stereo PCM16 WAV, navigate the overview and spectrogram or waveform, zoom to a frame selection, create/rename/delete/listen/export regions, apply profile noise reduction or a spectral mask, compare original/treated/residual, and undo/redo edits. Save or reopen `.oar.json` projects and export to a new WAV.
+
+**Export MP4** takes an MP4 and a pre-aligned, full-length mono or stereo PCM16 or PCM24 WAV. It works without an open project. Studio copies the picture bitstream and timestamps, encodes AAC at 48 kHz and measures the decoded true peak. It corrects excessive peaks and remeasures to meet the −1 dBTP ceiling. Studio verifies the delivered picture and AAC packets and reports the detected offset against the WAV. If the source MP4 has audio, Studio also checks it against the WAV and rejects detected mismatch or inconclusive alignment. With no reference audio, only WAV-to-export alignment is measured. This export does not realign audio or inspect lip sync. Use **Cancel** or `Esc` during export.
 
 ### CLI
 

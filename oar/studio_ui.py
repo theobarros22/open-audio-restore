@@ -135,6 +135,8 @@ def build_workspace(app, *, width, overview_height, palettes, default_palette):
         button = ttk.Button(source_row, text=label, command=command, style="Nav.TButton")
         setattr(app, name, button)
         button.pack(side="right", padx=(5, 0))
+    app.export_mp4_button = ttk.Button(source_row, text="Exportar MP4", command=app.export_mp4_dialog)
+    app.export_mp4_button.pack(side="right", padx=(5, 0))
     app.language = tk.StringVar(value=LANGUAGES[0])
     app.language_box = ttk.Combobox(source_row, textvariable=app.language, values=LANGUAGES,
                                     state="readonly", width=11)

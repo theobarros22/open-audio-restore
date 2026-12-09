@@ -75,7 +75,7 @@ Todo o motor central vive em `oar/` usando apenas a **biblioteca padrão do Pyth
 
 ## Como usar
 
-Para executar a partir do código-fonte, use **Python 3.12+** na raiz do repositório (e **FFmpeg** no `PATH` apenas para `audio.py spectrum`).
+Para executar a partir do código-fonte, use **Python 3.12+** na raiz do repositório. O comando `audio.py spectrum` usa FFmpeg. A exportação MP4 usa `ffmpeg` e `ffprobe` no `PATH`.
 
 ### Interface Windows (Studio)
 
@@ -94,6 +94,8 @@ No Studio você pode:
 - Usar **Zoom + / Zoom - / Zoom seleção / Ver tudo**, arrastar no gráfico para selecionar um trecho em frames inteiros e gerenciar **Regiões** (criar, selecionar, renomear, excluir, ouvir e exportar).
 - Aplicar **Reduzir ruído** (por perfil) ou **Aplicar máscara** (banda de frequência + ganho em dB), cancelar processamentos longos e comparar **Ouvir antes**, **Ouvir depois** e **Ouvir resíduo**.
 - Usar **Desfazer / Refazer** (`Ctrl+Z` / `Ctrl+Y`), **Salvar/Abrir projeto (`.oar.json`)** e **Salvar WAV** sem sobrescrever o original.
+
+**Exportar MP4** recebe um vídeo MP4 e um WAV PCM16 ou PCM24, mono ou estéreo, já alinhado e com a duração do vídeo inteiro. Pode ser usado sem abrir um projeto. O Studio preserva os pacotes e a temporização da imagem, codifica AAC a 48 kHz e mede o pico após decodificar o AAC. Se precisar, aplica correções pontuais ou ajuste de ganho e mede novamente para respeitar −1 dBTP. O Studio confere se o AAC medido e os pacotes de imagem chegaram intactos ao MP4 e mostra o desvio detectado contra o WAV. Se houver áudio no vídeo base, o Studio também compara essa referência ao WAV e recusa desalinhamento ou evidência insuficiente. Sem referência, a conferência mede apenas WAV → MP4. O export não ajusta a sincronia nem inspeciona movimentos labiais. Use **Cancelar** ou `Esc` durante o processamento.
 
 ### Linha de comando (CLI)
 
