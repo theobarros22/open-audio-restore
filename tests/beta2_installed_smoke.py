@@ -94,7 +94,12 @@ try:
     user.SetForegroundWindow(handle)
     r = rect(handle)
     print(f"Installed window {r.right-r.left} x {r.bottom-r.top}", flush=True)
-    click(r.right - 220, r.top + 102)
+    for attempt in range(12):
+        if any("Escolher vídeo MP4" in title(h) for h in windows()):
+            break
+        user.SetForegroundWindow(handle)
+        click(r.right - 220, r.top + 102 + (0, -7, 7)[attempt % 3])
+        time.sleep(.7)
     choose("Escolher vídeo MP4", case.video)
     choose("Escolher WAV final sincronizado", case.wav)
     choose("Exportar MP4", output)
