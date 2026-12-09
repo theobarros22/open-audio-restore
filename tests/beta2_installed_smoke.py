@@ -63,8 +63,20 @@ def choose(caption, path):
             break
     if not edit:
         raise RuntimeError(f"Missing filename edit in {caption}")
-    user.SetWindowTextW(edit, str(path))
-    user.PostMessageW(user.GetDlgItem(hwnd, 1), 0x00F5, 0, 0)
+    user.SetForegroundWindow(hwnd)
+    bounds = rect(edit)
+    click((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
+    env = {**os.environ, "OAR_SYNTHETIC_PATH": str(path)}
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Set-Clipboard -Value $env:OAR_SYNTHETIC_PATH"],
+                   env=env, check=True)
+    for key in (0x41, 0x56):
+        user.keybd_event(0x11, 0, 0, 0)
+        user.keybd_event(key, 0, 0, 0)
+        user.keybd_event(key, 0, 2, 0)
+        user.keybd_event(0x11, 0, 2, 0)
+    time.sleep(.3)
+    button = rect(user.GetDlgItem(hwnd, 1))
+    click((button.left + button.right) // 2, (button.top + button.bottom) // 2)
     wait(lambda: not user.IsWindow(hwnd), f"close {caption}")
 
 
