@@ -19,6 +19,6 @@ Os novos executores e testes permanecem no checkout local em andamento. Ainda s�
 
 O adaptador de stems permite habilitar explicitamente a conversão com `StemsConfig(allow_resample=True)` para executores conjuntos. O Demucs usa `scipy.signal.resample_poly` para converter a entrada à taxa de 44,1 kHz do modelo e retornar à taxa original, preservando a quantidade de frames. A estimativa de memória considera a ampliação antes da inferência.
 
-O teste sintético da conversão de 48 kHz para 44,1 kHz e de volta preservou a duração, a posição do impulso e a polaridade entre canais. A conversão ainda precisa ser testada de ponta a ponta com o Demucs real e avaliada por escuta antes de ser considerada pronta para uso no Studio.
+O teste sintético da conversão de 48 kHz para 44,1 kHz e de volta preservou a duração, a posição do impulso e a polaridade entre canais. Em seguida, o Demucs real processou um WAV estéreo sintético de 48 kHz e um segundo pelo adaptador. Vocal e acompanhamento foram exportados em estéreo a 48 kHz com 48.000 frames cada, o SHA-256 da entrada permaneceu igual e o erro máximo de soma reportado foi zero. Registro local em `test-output/ai-engines/demucs-48k-test.log`. A conversão ainda precisa de avaliação auditiva e integração no Studio.
 
 A suíte completa anterior à alteração de taxa executou 176 testes com sucesso no checkout local. Após a mudança de taxa, os testes direcionados de stems e de reamostragem passaram; a suíte completa ainda não foi repetida para essa alteração.
