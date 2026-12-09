@@ -8,6 +8,10 @@ from oar.ai_worker import run_request
 
 
 class WorkerRequestTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        Path("test-output").mkdir(exist_ok=True)
+
     def test_rejects_unknown_engine_before_loading_model(self):
         with tempfile.TemporaryDirectory(dir="test-output") as folder:
             request = {"engine": "unknown", "source": "x.wav", "output_dir": folder,
