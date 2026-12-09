@@ -7,6 +7,23 @@ _MESSAGES = {
     "Abrir WAV": ("Open WAV", "打开 WAV"),
     "Abrir projeto": ("Open project", "打开项目"),
     "Salvar projeto": ("Save project", "保存项目"),
+    "Exportar MP4": ("Export MP4", "导出 MP4"),
+    "Escolher vídeo MP4": ("Choose MP4 video", "选择 MP4 视频"),
+    "Escolher WAV final sincronizado": ("Choose an aligned final WAV", "选择已对齐的最终 WAV"),
+    "Preparando exportação MP4…": ("Preparing MP4 export…", "正在准备导出 MP4…"),
+    "Conferindo a sincronia entre o vídeo e o WAV…": (
+        "Checking video and WAV alignment…", "正在检查视频与 WAV 的对齐…"),
+    "Codificando AAC e conferindo o pico real…": (
+        "Encoding AAC and checking true peak…", "正在编码 AAC 并检查真峰值…"),
+    "Copiando a imagem e montando o MP4…": (
+        "Copying the picture track and muxing MP4…", "正在复制视频轨并封装 MP4…"),
+    "Conferindo a imagem e a sincronia do MP4…": (
+        "Verifying MP4 picture and audio alignment…", "正在验证 MP4 画面和音频同步…"),
+    "Vídeo base sem áudio de referência": ("Source video has no reference audio", "源视频没有参考音轨"),
+    "Vídeo base → WAV: {lag:.2f} ms": ("Source video → WAV: {lag:.2f} ms", "源视频 → WAV：{lag:.2f} 毫秒"),
+    "MP4 exportado: {name} · {frames} quadros preservados · WAV → MP4: {lag:.2f} ms em {windows} janelas · {lufs:.1f} LUFS / {peak:.1f} dBTP": (
+        "MP4 exported: {name} · {frames} frames preserved · WAV → MP4: {lag:.2f} ms in {windows} windows · {lufs:.1f} LUFS / {peak:.1f} dBTP",
+        "已导出 MP4：{name} · 保留 {frames} 帧 · WAV → MP4：{windows} 个窗口内 {lag:.2f} 毫秒 · {lufs:.1f} LUFS / {peak:.1f} dBTP"),
     "Exportar WAV": ("Export WAV", "导出 WAV"),
     "Salvar WAV": ("Save WAV", "保存 WAV"),
     "Desfazer": ("Undo", "撤销"),

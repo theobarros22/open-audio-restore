@@ -52,7 +52,7 @@ open-audio-restore 是面向 Windows 的免费、开源、本地非破坏性音�
 
 ## 使用方法
 
-在仓库根目录使用 **Python 3.12+**；`audio.py spectrum` 还要求 `PATH` 中有 **FFmpeg**。
+在仓库根目录使用 **Python 3.12+**。`audio.py spectrum` 需要 FFmpeg；导出 MP4 需要在 `PATH` 中同时安装 `ffmpeg` 和 `ffprobe`。
 
 ### Windows Studio
 
@@ -65,6 +65,8 @@ python studio.py
 使用 Studio 顶部的 **语言** 菜单，可在葡萄牙语、英语和简体中文之间切换。参见 [Studio 设计指南和界面截图](DESIGN.md)。
 
 可打开单声道或立体声 PCM16 WAV，浏览 min/max 总览和频谱图或波形细节；缩放、选择帧范围并管理区域；按噪声样本降噪或应用频谱掩码；取消处理并试听原始、处理结果和残差；使用撤销/重做（`Ctrl+Z` / `Ctrl+Y`），保存或打开项目并导出新 WAV。
+
+**导出 MP4** 需要一个 MP4 和与整段视频对齐、时长一致的单声道或立体声 PCM16 或 PCM24 WAV，可在未打开项目时使用。Studio 会直接复制视频包及其时间戳，将音频编码为 48 kHz AAC，并在解码后测量真峰值。必要时降低峰值并重新测量，使其符合 −1 dBTP 上限。Studio 验证交付文件中的视频包和 AAC 包，并报告相对于 WAV 的时间偏移。如果源 MP4 有参考音轨，Studio 也会与 WAV 比对；发现错位或无法确认时会停止导出。没有参考音轨时只检查 WAV 与导出文件的对齐。此功能不会自动调整同步或检查口型。导出期间可点击 **取消** 或按 `Esc`。
 
 ### 命令行
 

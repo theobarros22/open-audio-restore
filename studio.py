@@ -46,6 +46,7 @@ from oar.timeline import (
     frame_to_seconds,
     seconds_to_frame,
 )
+from oar.video_export import export_mp4
 from oar.waveform import (
     WaveformCache,
     WaveformCancelled,
@@ -276,6 +277,7 @@ class Studio:
         window.bind("<Control-Z>", self._on_undo_shortcut)
         window.bind("<Control-y>", self._on_redo_shortcut)
         window.bind("<Control-Y>", self._on_redo_shortcut)
+        window.bind("<Escape>", lambda _event: self.cancel_render())
         window.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_buttons()
 
@@ -321,6 +323,7 @@ class Studio:
                 idle and loaded and self.source is not None and self.fingerprint is not None,
             ),
             (self.save_button, idle and loaded and bool(self.operations)),
+            (self.export_mp4_button, idle),
             (self.undo_button, can_undo),
             (self.redo_button, can_redo),
             (self.before_button, idle and loaded),
@@ -2107,6 +2110,72 @@ class Studio:
                 self._start_region_render_job(region=region, destination=destination)
             except (OSError, ValueError) as error:
                 messagebox.showerror(self.translate("Salvar WAV"), str(error))
+
+    def export_mp4_dialog(self):
+        if self.render_job_active:
+            return
+        video = filedialog.askopenfilename(title=self.translate("Escolher vídeo MP4"),
+                                           filetypes=[("MP4", "*.mp4")])
+        if not video:
+            return
+        wav = filedialog.askopenfilename(title=self.translate("Escolher WAV final sincronizado"),
+                                         filetypes=[("WAV", "*.wav")])
+        if not wav:
+            return
+        destination = filedialog.asksaveasfilename(
+            title=self.translate("Exportar MP4"), defaultextension=".mp4",
+            filetypes=[("MP4", "*.mp4")], initialfile=f"{Path(video).stem}-tratado.mp4",
+        )
+        if not destination:
+            return
+
+        self.stop_playback()
+        self._job_seq += 1
+        job_seq = self._job_seq
+        cancel_event = self._cancel_event = threading.Event()
+        self.render_job_active = True
+        self.status.set("Preparando exportação MP4…")
+        self.refresh_buttons()
+        stages = {
+            "source_sync": "Conferindo a sincronia entre o vídeo e o WAV…",
+            "aac": "Codificando AAC e conferindo o pico real…",
+            "mux": "Copiando a imagem e montando o MP4…",
+            "verify": "Conferindo a imagem e a sincronia do MP4…",
+        }
+
+        def schedule_stage(stage):
+            self._schedule(self._show_mp4_stage, job_seq, stages[stage])
+
+        def worker():
+            try:
+                result = export_mp4(Path(video), Path(wav), Path(destination),
+                                    is_cancelled=cancel_event.is_set, on_stage=schedule_stage)
+            except RenderCancelled:
+                self._schedule(self._on_render_cancelled, job_seq)
+            except Exception as error:
+                self._schedule(self._on_render_error, job_seq, str(error))
+            else:
+                self._schedule(self._on_mp4_exported, job_seq, Path(destination), result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_mp4_stage(self, job_seq, text):
+        if job_seq == self._job_seq and self.render_job_active and not self._cancel_event.is_set():
+            self.status.set(text)
+
+    def _on_mp4_exported(self, job_seq, destination, result):
+        if self._closed or job_seq != self._job_seq:
+            return
+        text = self.translate("MP4 exportado: {name} · {frames} quadros preservados · WAV → MP4: {lag:.2f} ms em {windows} janelas · {lufs:.1f} LUFS / {peak:.1f} dBTP")
+        status = text.format(name=destination.name, frames=result.video_frames,
+                             lag=result.output_sync.max_lag_ms, windows=result.output_sync.windows,
+                             lufs=result.integrated_lufs, peak=result.true_peak_dbtp)
+        if result.source_sync is None:
+            status += " · " + self.translate("Vídeo base sem áudio de referência")
+        else:
+            status += " · " + self.translate("Vídeo base → WAV: {lag:.2f} ms").format(lag=result.source_sync.max_lag_ms)
+        self.status.set(status)
+        self._finish_render_job()
 
     def close(self):
         if self.render_job_active:
