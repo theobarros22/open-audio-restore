@@ -47,6 +47,8 @@ ffprobe -v error -select_streams a:0 -show_entries stream=codec_name,sample_rate
 ffmpeg -hide_banner -nostats -i master.wav -af ebur128=peak=true -f null -
 ```
 
+[MP4 v6 — montagem, picos do AAC e sincronia / mux and validation / 封装与验证](live-show-v6-mp4.md)
+
 ## Product lessons / Aprendizados para o produto / 产品经验
 
 - Preserve PCM24 without forcing users to make a PCM16 copy for processing or measurement.
