@@ -43,3 +43,7 @@ Este documento registra aprendizados reais, acertos, erros evitados e decisões 
   - Trilha 1 (Só Voz limpa): pico `-3,23 dBFS`, RMS `-15,85 dBFS`, `0` clips.
   - Trilha 2 (Só Banda limpa): pico `-1,01 dBFS`, RMS `-10,86 dBFS`, `0` clips.
   - Trilha 3 (Mix natural): pico `-1,01 dBFS`, RMS `-10,56 dBFS`, `0` clips.
+
+## Live concert restoration / Restauração de show / 现场演出修复
+
+[Field notes and measurements](live-show-restoration.md) for source alignment, vocal restoration, four-stem mixing and PCM24 mastering.
