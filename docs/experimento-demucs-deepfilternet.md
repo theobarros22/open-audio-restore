@@ -14,3 +14,11 @@ Foi acrescentada ao adaptador local de stems uma opção de executor conjunto pa
 O executor DeepFilterNet3 verificou os hashes de configuração e checkpoint locais antes da inferência. Um teste direto com sinal sintético de 48.000 amostras a 48 kHz produziu 48.000 amostras finitas. O teste pelo adaptador de voz gerou WAVs tratado e de resíduo, ambos mono a 48 kHz com 48.000 frames, e preservou o SHA-256 do original. Registros em `test-output/ai-engines/deepfilter-adapter-test.log` e `test-output/ai-engines/deepfilter-voice-test.log`.
 
 Os novos executores e testes permanecem no checkout local em andamento. Ainda são necessários a integração com o Studio, tratamento de taxas diferentes, execução pelo instalador e avaliação auditiva. O ambiente de teste precisa de Python 3.11 e dependências opcionais. O teste anterior deixou o cache padrão do DeepFilterNet em `C:\Users\theob\AppData\Local\DeepFilterNet`; uma cópia foi criada em `test-output/ai-engines/deepfilter-model` na unidade J, e o cache original foi preservado.
+
+### Conversão de taxa experimental
+
+O adaptador de stems permite habilitar explicitamente a conversão com `StemsConfig(allow_resample=True)` para executores conjuntos. O Demucs usa `scipy.signal.resample_poly` para converter a entrada à taxa de 44,1 kHz do modelo e retornar à taxa original, preservando a quantidade de frames. A estimativa de memória considera a ampliação antes da inferência.
+
+O teste sintético da conversão de 48 kHz para 44,1 kHz e de volta preservou a duração, a posição do impulso e a polaridade entre canais. A conversão ainda precisa ser testada de ponta a ponta com o Demucs real e avaliada por escuta antes de ser considerada pronta para uso no Studio.
+
+A suíte completa anterior à alteração de taxa executou 176 testes com sucesso no checkout local. Após a mudança de taxa, os testes direcionados de stems e de reamostragem passaram; a suíte completa ainda não foi repetida para essa alteração.

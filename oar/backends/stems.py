@@ -69,6 +69,7 @@ class StemsConfig:
     accompaniment_gain_db: float = 0.0
     provider: str = "CPUExecutionProvider"
     allow_cpu_fallback: bool = True
+    allow_resample: bool = False
     max_working_bytes: int = 512 * 1024 * 1024
 
     def __post_init__(self) -> None:
@@ -89,6 +90,8 @@ class StemsConfig:
             raise ValueError("provider must be a non-empty string.")
         if not isinstance(self.allow_cpu_fallback, bool):
             raise ValueError("allow_cpu_fallback must be a boolean.")
+        if not isinstance(self.allow_resample, bool):
+            raise ValueError("allow_resample must be a boolean.")
         if isinstance(self.max_working_bytes, bool) or not isinstance(self.max_working_bytes, int) or self.max_working_bytes <= 0:
             raise ValueError("max_working_bytes must be a positive integer.")
 
@@ -198,7 +201,9 @@ class StemsModelAdapter:
     ) -> StemsResult:
         cfg = StemsConfig() if config is None else config
         info = probe(source)
-        if info.rate_hz != self.manifest.sample_rate_hz:
+        if info.rate_hz != self.manifest.sample_rate_hz and not (
+            cfg.allow_resample and self._stereo_runner is not None
+        ):
             raise ValueError("Source sample rate does not match the stems model sample rate.")
         fp_before = SourceFingerprint.from_path(info.path)
         target_span = SampleSpan(0, info.frames) if span is None else span
@@ -206,7 +211,13 @@ class StemsModelAdapter:
         if target_span.frames <= 0:
             raise ValueError("Render span must contain at least one frame.")
         # Estimate Python floats/lists and buffers, not the model's own memory or a hard RSS cap.
-        estimated_bytes = 1024 * 1024 + target_span.frames * info.channels * 512
+        estimated_frames = target_span.frames
+        if cfg.allow_resample and self._stereo_runner is not None:
+            model_frames = (
+                target_span.frames * self.manifest.sample_rate_hz + info.rate_hz - 1
+            ) // info.rate_hz
+            estimated_frames = max(estimated_frames, model_frames)
+        estimated_bytes = 1024 * 1024 + estimated_frames * info.channels * 512
         if estimated_bytes > cfg.max_working_bytes:
             raise ValueError("Estimated stems memory exceeds memory budget; select a shorter interval.")
 

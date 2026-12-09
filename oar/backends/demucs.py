@@ -10,7 +10,7 @@ _HTDEMUCS_SHA256 = "8726e21a993978c7ba086d3872e7608d7d5bfca646ca4aca459ffda844fa
 
 
 class DemucsRunner:
-    """Run the official htdemucs checkpoint on one or two channels at 44.1 kHz."""
+    """Run the official htdemucs checkpoint on one or two audio channels."""
 
     def __init__(self, model_path: Path | str) -> None:
         self.model_path = Path(model_path)
@@ -21,8 +21,8 @@ class DemucsRunner:
         self._model = None
 
     def __call__(self, channels: list[list[float]], rate: int, provider: str):
-        if rate != 44100:
-            raise ValueError("Demucs requires 44100 Hz input.")
+        if isinstance(rate, bool) or not isinstance(rate, int) or rate <= 0:
+            raise ValueError("Demucs requires a positive integer sample rate.")
         if provider != "CPUExecutionProvider":
             raise ValueError("This Demucs runner supports CPUExecutionProvider.")
         if len(channels) not in (1, 2) or not channels[0]:
@@ -43,7 +43,10 @@ class DemucsRunner:
             if digest != _HTDEMUCS_SHA256:
                 raise ValueError("Demucs model checksum changed before loading.")
             self._model = load_model(self.model_path).cpu().eval()
-        wave = torch.tensor(channels, dtype=torch.float32)
+        model_channels = channels
+        if rate != 44100:
+            model_channels = _resample_channels(channels, rate, 44100)
+        wave = torch.tensor(model_channels, dtype=torch.float32)
         if len(channels) == 1:
             wave = wave.repeat(2, 1)
         reference = wave.mean(0)
@@ -60,4 +63,21 @@ class DemucsRunner:
                 device="cpu", shifts=0, split=True, progress=False,
             )[0]
         vocal = outputs[self._model.sources.index("vocals")] * deviation + mean
-        return [channel.tolist() for channel in vocal[:len(channels)]], None
+        vocal_channels = [channel.tolist() for channel in vocal[:len(channels)]]
+        if rate != 44100:
+            vocal_channels = _resample_channels(vocal_channels, 44100, rate)
+            if any(len(channel) < len(channels[0]) for channel in vocal_channels):
+                raise ValueError("Resampled Demucs output is shorter than the input.")
+            vocal_channels = [channel[:len(channels[0])] for channel in vocal_channels]
+        return vocal_channels, None
+
+
+def _resample_channels(channels: list[list[float]], source_rate: int, target_rate: int):
+    """Resample channels together using a rational polyphase filter."""
+    import numpy as np
+    from scipy.signal import resample_poly
+
+    divisor = math.gcd(source_rate, target_rate)
+    data = np.asarray(channels, dtype=np.float32)
+    output = resample_poly(data, target_rate // divisor, source_rate // divisor, axis=1)
+    return output.tolist()
