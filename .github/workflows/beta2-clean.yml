@@ -1,0 +1,30 @@
+name: Beta 2 clean Windows smoke
+on:
+  push:
+    branches: [codex/beta2-clean-qa]
+jobs:
+  installed:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $p=Join-Path $env:RUNNER_TEMP 'beta2-clean'
+          New-Item $p -ItemType Directory | Out-Null
+          $f='OpenAudioRestore-0.2.0-beta.2-windows-x64-setup.exe'
+          $url="https://github.com/theobarros22/open-audio-restore/releases/download/v0.2.0-beta.2/$f"
+          Invoke-WebRequest $url -OutFile (Join-Path $p $f)
+          if ((Get-FileHash (Join-Path $p $f)).Hash -ne '699F03D647911C9410CB71AE4BF0207D8CBA0356808BF14E3857788EBD1B1DC3') { throw 'Unexpected installer hash' }
+          $dir=Join-Path $p 'installed'
+          if (Test-Path $dir) { throw 'Existing installation' }
+          $proc=Start-Process (Join-Path $p $f) -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /DIR=`"$dir`" /LOG=`"$p\setup.log`"" -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw "Installer exit code $($proc.ExitCode)" }
+          $env:OAR_CLEAN_ROOT=$p
+          python -m tests.beta2_installed_smoke
+          exit $LASTEXITCODE

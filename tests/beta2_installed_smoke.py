@@ -1,0 +1,99 @@
+"""Drive the released Studio in a disposable Windows runner."""
+import ctypes as c
+from ctypes import wintypes as w
+import os
+from pathlib import Path
+import subprocess
+import time
+
+from tests.test_video_export import VideoExportTests
+
+user = c.windll.user32
+user.SetProcessDPIAware()
+callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+root = Path(os.environ["OAR_CLEAN_ROOT"])
+
+
+def windows(parent=None):
+    handles = []
+    collect = callback(lambda h, _: handles.append(h) or True)
+    if parent:
+        user.EnumChildWindows(parent, collect, 0)
+    else:
+        user.EnumWindows(collect, 0)
+    return handles
+
+
+def title(handle):
+    buf = c.create_unicode_buffer(512)
+    user.GetWindowTextW(handle, buf, len(buf))
+    return buf.value
+
+
+def rect(handle):
+    r = w.RECT()
+    user.GetWindowRect(handle, c.byref(r))
+    return r
+
+
+def wait(find, description, seconds=25):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = find()
+        if result:
+            return result
+        time.sleep(.2)
+    raise RuntimeError(f"Timed out: {description}; windows: {[title(h) for h in windows() if title(h)]}")
+
+
+def click(x, y):
+    user.SetCursorPos(x, y)
+    user.mouse_event(2, 0, 0, 0, 0)
+    user.mouse_event(4, 0, 0, 0, 0)
+
+
+def choose(caption, path):
+    hwnd = wait(lambda: next((h for h in windows() if caption in title(h)), None), caption)
+    edit = None
+    for child in windows(hwnd):
+        cls = c.create_unicode_buffer(64)
+        user.GetClassNameW(child, cls, len(cls))
+        if cls.value == "Edit" and user.GetDlgCtrlID(child) in (1148, 1001):
+            edit = child
+            break
+    if not edit:
+        raise RuntimeError(f"Missing filename edit in {caption}")
+    user.SetWindowTextW(edit, str(path))
+    user.PostMessageW(user.GetDlgItem(hwnd, 1), 0x00F5, 0, 0)
+    wait(lambda: not user.IsWindow(hwnd), f"close {caption}")
+
+
+case = VideoExportTests()
+case.setUpClass()
+process = None
+try:
+    case.setUp()
+    output = root / "verified.mp4"
+    process = subprocess.Popen([str(root / "installed" / "OpenAudioRestore.exe")])
+    handle = wait(lambda: next((h for h in windows() if title(h) == "Open Audio Restore"), None), "Studio")
+    user.ShowWindow(handle, 9)
+    user.SetForegroundWindow(handle)
+    r = rect(handle)
+    print(f"Installed window {r.right-r.left} x {r.bottom-r.top}", flush=True)
+    click(r.right - 220, r.top + 102)
+    choose("Escolher vídeo MP4", case.video)
+    choose("Escolher WAV final sincronizado", case.wav)
+    choose("Exportar MP4", output)
+    wait(output.is_file, "verified MP4", seconds=90)
+    assert case.video_packets(case.video) == case.video_packets(output)
+    report = subprocess.run(["ffmpeg", "-nostdin", "-i", str(output), "-map", "0:a:0",
+                             "-af", "ebur128=peak=true", "-f", "null", "-"],
+                            check=True, capture_output=True, text=True).stderr
+    value = float(report.rsplit("Peak:", 1)[1].split()[0])
+    assert value <= -1.0, value
+    print(f"Installed Studio published verified synthetic MP4; identical video packets; peak {value} dBTP.")
+finally:
+    if process:
+        process.terminate()
+        process.wait()
+    case.doCleanups()
