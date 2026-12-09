@@ -54,15 +54,17 @@ def click(x, y):
 
 def choose(caption, path):
     hwnd = wait(lambda: next((h for h in windows() if caption in title(h)), None), caption)
-    edit = None
-    for child in windows(hwnd):
-        cls = c.create_unicode_buffer(64)
-        user.GetClassNameW(child, cls, len(cls))
-        if cls.value == "Edit" and user.GetDlgCtrlID(child) in (1148, 1001):
-            edit = child
-            break
-    if not edit:
-        raise RuntimeError(f"Missing filename edit in {caption}")
+    def find_edit():
+        candidates = []
+        for child in windows(hwnd):
+            cls = c.create_unicode_buffer(64)
+            user.GetClassNameW(child, cls, len(cls))
+            bounds = rect(child)
+            if cls.value == "Edit" and user.IsWindowVisible(child) and bounds.right - bounds.left > 50:
+                candidates.append(child)
+        return max(candidates, key=lambda h: rect(h).top, default=None)
+
+    edit = wait(find_edit, f"filename field in {caption}")
     user.SetForegroundWindow(hwnd)
     bounds = rect(edit)
     click((bounds.left + bounds.right) // 2, (bounds.top + bounds.bottom) // 2)
