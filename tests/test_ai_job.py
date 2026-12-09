@@ -57,3 +57,13 @@ class AIJobTests(unittest.TestCase):
                           lambda: time.monotonic() - start > 0.3)
         self.assertLess(time.monotonic() - start, 10)
         self.assertFalse((self.root / "vocal.wav").exists())
+
+    def test_rejects_source_modified_during_worker(self):
+        self.script.write_text(
+            "import json, pathlib, sys\n"
+            "r=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
+            "with open(r['source'], 'ab') as f: f.write(b'x')\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "input changed"):
+            run_ai_worker([sys.executable, str(self.script)], self.request)
