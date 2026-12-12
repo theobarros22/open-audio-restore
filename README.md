@@ -94,7 +94,9 @@ python studio.py
 ```
 
 No Studio você pode:
-- Abrir um WAV PCM16 (mono ou estéreo) e navegar pela **visão geral min/max** e pelo detalhe em **Espectrograma** ou **Waveform**.
+- Abrir áudio mono ou estéreo e navegar pela **visão geral min/max** e pelo detalhe em **Espectrograma** ou **Waveform**.
+  - WAV PCM16 abre direto. WAV PCM24/PCM32 abre sem FFmpeg. WAV float, FLAC, MP3, M4A/AAC, Ogg/Opus e AIFF precisam de `ffmpeg` e `ffprobe` no `PATH`.
+  - Esses formatos viram uma **cópia de trabalho PCM 16 bits** em `%USERPROFILE%\.open-audio-restore\conformed`, reaproveitada pelo SHA-256 do arquivo. O original nunca é alterado. A edição e a exportação continuam em 16 bits; se o áudio decodificado passar de 0 dBFS, ele é atenuado para −0,1 dBFS e o Studio avisa o ganho aplicado.
 - Usar **Zoom + / Zoom - / Zoom seleção / Ver tudo**, arrastar no gráfico para selecionar um trecho em frames inteiros e gerenciar **Regiões** (criar, selecionar, renomear, excluir, ouvir e exportar).
 - Aplicar **Reduzir ruído** (por perfil) ou **Aplicar máscara** (banda de frequência + ganho em dB), cancelar processamentos longos e comparar **Ouvir antes**, **Ouvir depois** e **Ouvir resíduo**.
 - Usar **Desfazer / Refazer** (`Ctrl+Z` / `Ctrl+Y`), **Salvar/Abrir projeto (`.oar.json`)** e **Salvar WAV** sem sobrescrever o original.
