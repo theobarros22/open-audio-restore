@@ -33,6 +33,8 @@ from oar.audio_io import (  # noqa: E402
 )
 from oar.timeline import AudioInfo, SampleSpan  # noqa: E402
 
+HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
 
 def _sha256_file(path: Path, chunk_size: int = 1 << 20) -> str:
     digest = hashlib.sha256()
@@ -173,6 +175,13 @@ def _write_repeating_stereo_wav(
     return hash_l.hexdigest(), hash_r.hexdigest(), first_lr, last_lr
 
 
+_CONFORM_DIR = tempfile.TemporaryDirectory(prefix="oar-conform-")
+
+
+def tearDownModule() -> None:
+    _CONFORM_DIR.cleanup()
+
+
 def _run_cli(*args: str | Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(AUDIO_PY), *(str(a) for a in args)],
@@ -180,6 +189,7 @@ def _run_cli(*args: str | Path) -> subprocess.CompletedProcess[str]:
         text=True,
         encoding="utf-8",
         errors="replace",
+        env={**os.environ, "OAR_CONFORM_DIR": _CONFORM_DIR.name},
     )
 
 
@@ -660,11 +670,21 @@ class TestErrorCasesAndPreservation(_TempDirTestCase):
                 self.assertEqual(_list_leftover_tmp_files(out_api), [])
 
                 out_cli = self.workdir / f"bad-{label}-cli"
+                before = _sha256_file(bad_path)
                 proc = _run_cli("split", bad_path, out_cli)
+                self.assertEqual(_sha256_file(bad_path), before)
+                self.assertEqual(_list_leftover_tmp_files(out_cli), [])
+                # The CLI converts other bit depths into a 16-bit working copy;
+                # 8-bit goes through FFmpeg, 24-bit through the standard library.
+                cli_accepts = label == "24-bit" or (label == "8-bit" and HAS_FFMPEG)
+                if cli_accepts:
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertTrue((out_cli / "L.wav").exists())
+                    self.assertTrue((out_cli / "R.wav").exists())
+                    continue
                 self.assertEqual(proc.returncode, 1)
                 self.assertFalse((out_cli / "L.wav").exists())
                 self.assertFalse((out_cli / "R.wav").exists())
-                self.assertEqual(_list_leftover_tmp_files(out_cli), [])
 
     def test_destination_collision_single_existing_file_preserved(self) -> None:
         _, _, interleaved = _make_deterministic_stereo_samples(2500)

@@ -70,7 +70,7 @@ python studio.py
 
 Use **Language** in the Studio header to switch between Portuguese, English and Simplified Chinese. See the [Studio design guide and screenshots](DESIGN.md).
 
-Open mono/stereo PCM16 WAV, navigate the overview and spectrogram or waveform, zoom to a frame selection, create/rename/delete/listen/export regions, apply profile noise reduction or a spectral mask, compare original/treated/residual, and undo/redo edits. Save or reopen `.oar.json` projects and export to a new WAV.
+Open mono/stereo audio (PCM16 WAV directly; PCM24/PCM32 WAV without FFmpeg; float WAV, FLAC, MP3, M4A/AAC, Ogg/Opus and AIFF with `ffmpeg` and `ffprobe` on `PATH`, converted into a cached 16-bit PCM working copy that never touches the original; editing and export remain 16-bit), navigate the overview and spectrogram or waveform, zoom to a frame selection, create/rename/delete/listen/export regions, apply profile noise reduction or a spectral mask, compare original/treated/residual, and undo/redo edits. Save or reopen `.oar.json` projects and export to a new WAV.
 
 **Export MP4** takes an MP4 and a pre-aligned, full-length mono or stereo PCM16 or PCM24 WAV. It works without an open project. Studio copies the picture bitstream and timestamps, encodes AAC at 48 kHz and measures the decoded true peak. It corrects excessive peaks and remeasures to meet the −1 dBTP ceiling. Studio verifies the delivered picture and AAC packets and reports the detected offset against the WAV. If the source MP4 has audio, Studio also checks it against the WAV and rejects detected mismatch or inconclusive alignment. With no reference audio, only WAV-to-export alignment is measured. This export does not realign audio or inspect lip sync. Use **Cancel** or `Esc` during export.
 
