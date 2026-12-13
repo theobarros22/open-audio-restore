@@ -17,6 +17,7 @@ import wave
 import winsound
 
 from oar.audio_io import probe
+from oar.ingest import SUPPORTED_EXTENSIONS, conform_to_pcm16, is_native_pcm16
 from oar.history import EditHistory, HistoryEntry
 from oar.profile import NoiseProfile, learn_profile
 from oar.project import Project, SourceSelectionRequired, load_project, resolve_project_source, save_project
@@ -255,6 +256,7 @@ class Studio:
         self.overview_items: list[int] = []
         self.vertical_gain = 1.0
         self.render_job_active = False
+        self._import_active = False
         self._cancel_event = threading.Event()
         self._job_seq = 0
         self._project_open_seq = 0
@@ -354,9 +356,49 @@ class Studio:
             button.state(["!disabled" if idle and loaded else "disabled"])
 
     def choose(self):
-        path = filedialog.askopenfilename(title=self.translate("Abrir WAV"), filetypes=[("WAV", "*.wav")])
+        patterns = " ".join(f"*{ext}" for ext in SUPPORTED_EXTENSIONS)
+        path = filedialog.askopenfilename(
+            title=self.translate("Abrir áudio"),
+            filetypes=[(self.translate("Áudio"), patterns), ("WAV", "*.wav"), ("*", "*.*")],
+        )
         if path:
-            self.open_wav(Path(path))
+            self.open_audio(Path(path))
+
+    def open_audio(self, path) -> bool:
+        """Open any supported audio file; non-PCM16 inputs get a cached 16-bit working copy."""
+        if self.render_job_active or getattr(self, "_import_active", False):
+            return False
+        resolved = Path(path).resolve()
+        if is_native_pcm16(resolved):
+            return self.open_wav(resolved)
+        self._import_active = True
+        self.status.set(self.translate("Convertendo para WAV de trabalho…"))
+
+        def worker():
+            try:
+                result = conform_to_pcm16(resolved)
+            except Exception as error:  # reported to the user on the Tk thread
+                self._schedule(self._on_import_failed, str(error))
+                return
+            self._schedule(self._on_import_done, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return True
+
+    def _on_import_failed(self, message):
+        self._import_active = False
+        self.status.set(message)
+        messagebox.showerror(self.translate("Abrir áudio"), message)
+
+    def _on_import_done(self, result):
+        self._import_active = False
+        if not self.open_wav(result.working):
+            return
+        note = self.translate("Original preservado; editando cópia PCM 16 bits de {fmt}: {name}").format(
+            fmt=result.source_format, name=result.source.name)
+        if result.warnings:
+            note = f"{note} · {result.warnings[0]}"
+        self.status.set(note)
 
     def _build_project_snapshot(self, *, include_selection: bool = False) -> Project:
         assert self.info is not None and self.source is not None and self.fingerprint is not None

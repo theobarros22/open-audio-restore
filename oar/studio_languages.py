@@ -5,6 +5,12 @@ LANGUAGES = ("Português", "English", "简体中文")
 _MESSAGES = {
     "Idioma": ("Language", "语言"),
     "Abrir WAV": ("Open WAV", "打开 WAV"),
+    "Abrir áudio": ("Open audio", "打开音频"),
+    "Áudio": ("Audio", "音频"),
+    "Convertendo para WAV de trabalho…": ("Converting to a working WAV…", "正在转换为工作 WAV…"),
+    "Original preservado; editando cópia PCM 16 bits de {fmt}: {name}": (
+        "Original kept; editing a 16-bit PCM copy of {fmt}: {name}",
+        "原文件保持不变；正在编辑 {fmt} 的 16 位 PCM 副本：{name}"),
     "Abrir projeto": ("Open project", "打开项目"),
     "Salvar projeto": ("Save project", "保存项目"),
     "Exportar MP4": ("Export MP4", "导出 MP4"),
@@ -29,8 +35,8 @@ _MESSAGES = {
     "Desfazer": ("Undo", "撤销"),
     "Refazer": ("Redo", "重做"),
     "Nenhum áudio aberto": ("No audio open", "未打开音频"),
-    "Abra um WAV ou retome um projeto salvo.": (
-        "Open a WAV or resume a saved project.", "打开 WAV 文件或继续已保存的项目。"),
+    "Abra um áudio ou retome um projeto salvo.": (
+        "Open audio or resume a saved project.", "打开音频文件或继续已保存的项目。"),
     "Espectrograma": ("Spectrogram", "频谱图"),
     "Waveform": ("Waveform", "波形"),
     "Paleta": ("Palette", "配色"),

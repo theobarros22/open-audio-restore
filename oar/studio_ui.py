@@ -116,7 +116,7 @@ def build_workspace(app, *, width, overview_height, palettes, default_palette):
     actions = ttk.Frame(header)
     actions.pack(side="right")
     for name, label, command, style in (
-        ("open_button", "Abrir WAV", app.choose, "TButton"),
+        ("open_button", "Abrir áudio", app.choose, "TButton"),
         ("open_project_button", "Abrir projeto", app.open_project_dialog, "TButton"),
         ("save_project_button", "Salvar projeto", app.save_project_dialog, "TButton"),
         ("save_button", "Exportar WAV", app.export, "Accent.TButton"),
@@ -284,9 +284,9 @@ def build_workspace(app, *, width, overview_height, palettes, default_palette):
 
     app.empty_state = ttk.Frame(app.plots_frame, style="Panel.TFrame", padding=18)
     ttk.Label(app.empty_state, text="Nenhum áudio aberto", style="Section.TLabel").pack()
-    ttk.Label(app.empty_state, text="Abra um WAV ou retome um projeto salvo.",
+    ttk.Label(app.empty_state, text="Abra um áudio ou retome um projeto salvo.",
               style="PanelMuted.TLabel").pack(pady=(5, 12))
-    ttk.Button(app.empty_state, text="Abrir WAV", style="Accent.TButton",
+    ttk.Button(app.empty_state, text="Abrir áudio", style="Accent.TButton",
                command=app.open_button.invoke).pack()
     app.empty_state.place(relx=.5, rely=.5, anchor="center")
 
