@@ -7,4 +7,7 @@ TCL-LICENSE.txt and TK-LICENSE.txt for their notices. The executable is bundled 
 PyInstaller under its bootloader distribution exception:
 https://pyinstaller.org/en/stable/license.html
 
+NumPy (BSD-3-Clause) and the libraries it bundles, including OpenBLAS, are
+distributed with their notices in NUMPY-LICENSE.txt.
+
 FFmpeg and optional AI runtimes and model weights are separate from this package.

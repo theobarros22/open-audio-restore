@@ -12,13 +12,17 @@ import os
 from pathlib import Path
 import wave
 
+import numpy as np
+
 from oar.audio_io import DEFAULT_BLOCK_FRAMES, probe, read_blocks
+from oar.dsp import quantize_db_u8, spectrum_magnitudes
 from oar.timeline import AudioInfo, SampleSpan
 
 FORMAT_VERSION = 1
 DEFAULT_TILE_COLUMNS = 64
 _PCM16_FULL_SCALE = 32768.0
 _MIN_MAG = 1e-12
+_TILE_BATCH = 512
 
 
 def _validate_int(value: int, name: str) -> None:
@@ -177,22 +181,6 @@ def rfft_magnitudes(samples: Sequence[int | float], fft_size: int) -> list[float
         mags[k] = abs(even + unpack_twiddles[k] * odd) * inv_interior
 
     return mags
-
-
-def _quantize_column_u8(mags: list[float], drange_db: float, out: bytearray) -> None:
-    """Quantize linear magnitudes to uint8 dB values over [-drange_db, 0.0]."""
-    scale = 255.0 / drange_db
-    floor_db = -drange_db
-    log10 = math.log10
-    for mag in mags:
-        db = 20.0 * log10(mag if mag > _MIN_MAG else _MIN_MAG)
-        if db <= floor_db:
-            out.append(0)
-        elif db >= 0.0:
-            out.append(255)
-        else:
-            q = int(round((db + drange_db) * scale))
-            out.append(255 if q > 255 else (0 if q < 0 else q))
 
 
 @dataclass(frozen=True)
@@ -365,11 +353,13 @@ def analyze_tile(
                 interleaved.frombytes(block.pcm16)
                 buf.extend(interleaved[channel::channels])
 
-        for col_frame in col_frames:
-            offset = col_frame - read_start
-            window_samples = buf[offset : offset + fft_size]
-            mags = rfft_magnitudes(window_samples, fft_size)
-            _quantize_column_u8(mags, drange_db, out)
+        samples = np.frombuffer(buf, dtype=np.int16).astype(np.float64)
+        samples = np.concatenate([samples, np.zeros(fft_size)])
+        views = np.lib.stride_tricks.sliding_window_view(samples, fft_size)
+        starts = np.asarray(col_frames, dtype=np.int64) - read_start
+        for begin in range(0, n_cols, _TILE_BATCH):
+            mags = spectrum_magnitudes(views[starts[begin:begin + _TILE_BATCH]], fft_size, _PCM16_FULL_SCALE)
+            out += quantize_db_u8(mags, drange_db, _MIN_MAG)
     else:
         with wave.open(str(path), "rb") as wav:
             if (
@@ -389,8 +379,10 @@ def analyze_tile(
                 tmp = array("h")
                 tmp.frombytes(raw)
                 window_samples = tmp if channels == 1 else tmp[channel::channels]
-                mags = rfft_magnitudes(window_samples, fft_size)
-                _quantize_column_u8(mags, drange_db, out)
+                column = np.zeros((1, fft_size))
+                column[0, : len(window_samples)] = np.frombuffer(window_samples, dtype=np.int16)
+                mags = spectrum_magnitudes(column, fft_size, _PCM16_FULL_SCALE)
+                out += quantize_db_u8(mags, drange_db, _MIN_MAG)
 
     return SpectrogramTile(
         channel=channel,

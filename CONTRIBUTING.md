@@ -6,7 +6,7 @@ Obrigado pelo interesse em ajudar a construir o **open-audio-restore**! Este pro
 
 ## Como o projeto está organizado
 
-Todo o núcleo vive no pacote `oar/` em **Python 3 (biblioteca padrão)**, compartilhado entre a CLI (`audio.py`) e a interface desktop (`studio.py`):
+Todo o núcleo vive no pacote `oar/` em **Python 3 + NumPy**, compartilhado entre a CLI (`audio.py`) e a interface desktop (`studio.py`):
 
 | Módulo | Responsabilidade |
 |---|---|
@@ -29,7 +29,7 @@ Todo o núcleo vive no pacote `oar/` em **Python 3 (biblioteca padrão)**, compa
 
 ## Ambiente e testes locais
 
-Não é necessário instalar dependências externas para rodar o núcleo e a suíte de testes (apenas **Python 3.12+** e, para `audio.py spectrum`, o **FFmpeg** no `PATH`).
+Para rodar o núcleo e a suíte de testes: **Python 3.12+**, `pip install "numpy>=2.0"` e, para `audio.py spectrum`, o **FFmpeg** no `PATH`.
 
 Na raiz do repositório:
 

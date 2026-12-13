@@ -16,7 +16,7 @@ Esta edição é beta e o instalador não tem assinatura Authenticode. O process
 Na raiz do repositório, use Windows x64 com Python 3.13 x64, PyInstaller 6.21.0 e Inno Setup 6.7.3. Ajuste o caminho do compilador para a instalação local.
 
 ```powershell
-py -3.13 -m pip install 'PyInstaller==6.21.0'
+py -3.13 -m pip install 'PyInstaller==6.21.0' 'numpy>=2.0,<3'
 powershell -NoProfile -File packaging/windows/build.ps1 `
     -Version 0.2.0-beta.1 `
     -OutputDir test-output/windows-release `

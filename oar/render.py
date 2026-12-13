@@ -19,7 +19,19 @@ from oar.audio_io import (
     probe,
     read_blocks,
 )
-from oar.profile import NoiseProfile, fft_complex, hann_window
+import numpy as np
+
+from oar.dsp import (
+    BandGainStage,
+    ChannelChain,
+    DenoiseStage,
+    half_spectrum,
+    pcm16_block,
+    quantize_pcm16,
+    smooth_box_weights,
+    stream_stft,
+)
+from oar.profile import NoiseProfile
 from oar.spectral import SourceFingerprint, StftConfig
 from oar.timeline import AudioInfo, FrequencyBand, SampleSpan
 
@@ -403,17 +415,10 @@ def _quantize_channels(
     clipped = 0
     out: list[array] = []
     for ch_arr in channel_arrays:
+        pcm, count = quantize_pcm16(np.frombuffer(ch_arr, dtype=np.float64) if len(ch_arr) else np.zeros(0))
+        clipped += count
         pcm_arr = array("h")
-        append = pcm_arr.append
-        for v in ch_arr:
-            q = round(v)
-            if q < -32768:
-                q = -32768
-                clipped += 1
-            elif q > 32767:
-                q = 32767
-                clipped += 1
-            append(q)
+        pcm_arr.frombytes(pcm.astype("=i2").tobytes())
         out.append(pcm_arr)
     return tuple(out), clipped
 
@@ -447,141 +452,92 @@ def _iter_interleaved_pcm16_chunks(
         yield interleaved.tobytes()
 
 
+def _build_chains(request, info, output_channels, size: int) -> list[ChannelChain]:
+    """Translate render operations into per-channel numpy spectral chains."""
+    freqs = np.arange(size // 2 + 1, dtype=np.float64) * info.rate_hz / size
+    chains: list[ChannelChain] = []
+    for ch in output_channels:
+        stages: list[DenoiseStage | BandGainStage] = []
+        for op in request.operations:
+            if op.channels is not None and ch not in op.channels:
+                continue
+            if isinstance(op, ProfileDenoiseOp):
+                power = _profile_power_for_channel(request.profiles[op.profile_id], ch, size)
+                stages.append(DenoiseStage(half_spectrum(power, size), 10.0 ** (-op.limit_db / 20.0)))
+            elif isinstance(op, SpectralGainOp) and op.gain_db != 0.0:
+                stages.append(BandGainStage(
+                    smooth_box_weights(freqs, op.band.low_hz, op.band.high_hz, op.fade_hz),
+                    op.gain_db, float(op.span.start_frame), float(op.span.end_frame),
+                    float(op.fade_frames)))
+        chains.append(ChannelChain(stages))
+    return chains
+
+
+def _run_chains(request, info, output_channels, ctx_start, ctx_end, check, progress):
+    """Stream (start, treated, original) chunks over the render context."""
+    size, hop = request.config.fft_size, request.config.hop_size
+    blocks = (pcm16_block(block.pcm16, info.channels)
+              for block in read_blocks(request.source, SampleSpan(ctx_start, ctx_end), request.block_frames))
+    return stream_stft(blocks, _build_chains(request, info, output_channels, size), list(output_channels),
+                       ctx_start, ctx_end, size, hop, check=check, progress=progress)
+
+
 def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
                 check, emit):
-    """Render STFT using bounded input and overlap-add rings; spool PCM per channel."""
-    size, hop = request.config.fft_size, request.config.hop_size
-    window = hann_window(size)
-    first = ((ctx_start + hop - size) // hop) * hop
-    offsets = range(first, ctx_end, hop)
-    freqs = [min(k, size-k) * info.rate_hz / size for k in range(size)]
-    weights = {i: [_smooth_box_weight(f, op.band.low_hz, op.band.high_hz, op.fade_hz)
-                   for f in freqs]
-               for i, op in enumerate(request.operations)
-               if isinstance(op, SpectralGainOp) and op.gain_db != 0.0}
+    """Render with bounded memory, spooling interleaved PCM16 per output before publication."""
     clipped = 0
-    done = 0
+    n_out = len(output_channels)
     parent = next(iter(paths.values())).parent
     existed = parent.exists()
     parent.mkdir(parents=True, exist_ok=True)
+
+    def progress(done: int, total: int) -> None:
+        if total:
+            emit(0.85 * done / total)
+
     try:
         with tempfile.TemporaryDirectory(prefix='.oar-dsp-', dir=parent) as temp_dir:
-            spool_paths = {}
-            for ch in output_channels:
-                check()
-                files = {}
-                try:
+            spool = {name: Path(temp_dir) / f'{name}.pcm' for name in request.outputs}
+            files = {}
+            try:
+                for name, path in spool.items():
+                    files[name] = open(path, 'wb')
+                for start, treated, original in _run_chains(
+                        request, info, output_channels, ctx_start, ctx_end, check, progress):
+                    lo = max(start, span.start_frame)
+                    hi = min(start + treated.shape[0], span.end_frame)
+                    if lo >= hi:
+                        continue
+                    t = treated[lo - start:hi - start]
                     for name in request.outputs:
-                        files[name] = open(Path(temp_dir) / f'{name}-{ch}.pcm', 'wb')
-                    spool_paths[ch] = {name: Path(handle.name) for name, handle in files.items()}
-                    active = [(i, op) for i, op in enumerate(request.operations)
-                              if op.channels is None or ch in op.channels]
-                    profiles = {i: (_profile_power_for_channel(request.profiles[op.profile_id], ch, size),
-                                    10.0 ** (-op.limit_db / 20.0))
-                                for i, op in active if isinstance(op, ProfileDenoiseOp)}
-                    previous = {i: None for i in profiles}
-                    source_iter = iter(read_blocks(request.source, SampleSpan(ctx_start, ctx_end), request.block_frames))
-                    cache = array('h')
-                    base = ctx_start
-                    loaded = ctx_start
-                    ola = array('d', [0.0]) * size
-                    norm = array('d', [0.0]) * size
-                    for frame_i, off in enumerate(offsets):
-                        if frame_i % 16 == 0:
-                            check()
-                        needed = min(ctx_end, max(ctx_start, off + size))
-                        while loaded < needed:
-                            block = next(source_iter)
-                            data = array('h'); data.frombytes(block.pcm16)
-                            if sys.byteorder != 'little':
-                                data.byteswap()
-                            cache.extend(data[ch::info.channels])
-                            loaded += block.frames
-                        low = max(0, ctx_start-off)
-                        high = min(size, ctx_end-off)
-                        if low < high:
-                            frame = [0.0] * size
-                            for j in range(low, high):
-                                frame[j] = cache[off+j-base] * window[j]
-                            bins = fft_complex(frame, size)
-                            gains = [1.0] * size
-                            for i, op in active:
-                                if isinstance(op, ProfileDenoiseOp):
-                                    powers, minimum = profiles[i]
-                                    values = [max(minimum, math.sqrt(max(0.0, 1.0 - 2.1 * noise / max(1e-12, abs(value)**2))))
-                                              for value, noise in zip(bins, powers)]
-                                    values = [0.025 * values[k-1] + 0.95 * gain + 0.025 * values[(k+1)%size]
-                                              for k, gain in enumerate(values)]
-                                    old = previous[i]
-                                    if old is not None:
-                                        values = [v if v >= o else 0.88*v + 0.12*o for v, o in zip(values, old)]
-                                    previous[i] = values
-                                    for k in range(size):
-                                        gains[k] *= values[k]
-                                elif op.gain_db != 0.0:
-                                    wt = _smooth_box_weight(off+size/2.0, float(op.span.start_frame),
-                                                            float(op.span.end_frame), float(op.fade_frames))
-                                    if wt > 0:
-                                        for k, wf in enumerate(weights[i]):
-                                            if wf > 0:
-                                                gains[k] *= 10.0 ** (op.gain_db * wt / 20.0 * wf)
-                            inv = fft_complex([v.conjugate()*g for v, g in zip(bins, gains)], size)
-                            for j in range(low, high):
-                                idx = (off+j) % size
-                                w = window[j]
-                                ola[idx] += inv[j].real * w / size
-                                norm[idx] += w*w
-                        start, end = max(ctx_start, off), min(ctx_end, off+hop)
-                        chunks = {name: array('h') for name in request.outputs}
-                        for pos in range(start, max(start, end)):
-                            idx = pos % size
-                            original = float(cache[pos-base])
-                            value = ola[idx] / norm[idx] if norm[idx] > 1e-12 else original
-                            if span.start_frame <= pos < span.end_frame:
-                                for name in request.outputs:
-                                    raw = value if name == 'treated' else original-value
-                                    q = round(raw)
-                                    if q < -32768 or q > 32767:
-                                        clipped += 1
-                                    chunks[name].append(max(-32768, min(32767, q)))
-                            ola[idx] = norm[idx] = 0.0
-                        for name, chunk in chunks.items():
-                            if sys.byteorder != 'little':
-                                chunk.byteswap()
-                            files[name].write(chunk.tobytes())
-                        discard = max(0, end-base)
-                        if discard:
-                            del cache[:discard]
-                            base += discard
-                        done += 1
-                        if frame_i % 32 == 31:
-                            emit(0.85 * done / (len(offsets)*len(output_channels)))
-                finally:
-                    for handle in files.values():
-                        handle.close()
+                        values = t if name == 'treated' else original[lo - start:hi - start] - t
+                        pcm, count = quantize_pcm16(values)
+                        clipped += count
+                        files[name].write(pcm.tobytes())
+            finally:
+                for handle in files.values():
+                    handle.close()
             check()
+            frame_bytes = 2 * n_out
+            for path in spool.values():
+                if path.stat().st_size != span.frames * frame_bytes:
+                    raise ValueError("Truncated WAV data during render.")
             result_paths, hashes, published = {}, {}, []
             try:
                 for name, dest in paths.items():
-                    def chunks():
-                        handles = [open(spool_paths[ch][name], 'rb') for ch in output_channels]
-                        try:
+                    def chunks(source=spool[name]):
+                        with open(source, 'rb') as handle:
                             while True:
                                 check()
-                                channel_bytes = [h.read(request.block_frames * 2) for h in handles]
-                                if not channel_bytes[0]:
+                                data = handle.read(request.block_frames * frame_bytes)
+                                if not data:
                                     break
-                                if len(handles) == 1:
-                                    yield channel_bytes[0]
-                                else:
-                                    a, b = (array('h', raw) for raw in channel_bytes)
-                                    mixed = array('h', [0]) * (len(a)*2)
-                                    mixed[0::2], mixed[1::2] = a, b
-                                    yield mixed.tobytes()
-                        finally:
-                            for handle in handles:
-                                handle.close()
-                    hashes[name] = write_wav_atomic(dest, info.rate_hz, len(output_channels), chunks(), before_publish=check)
+                                if sys.byteorder != 'little':
+                                    swapped = array('h', data)
+                                    swapped.byteswap()
+                                    data = swapped.tobytes()
+                                yield data
+                    hashes[name] = write_wav_atomic(dest, info.rate_hz, n_out, chunks(), before_publish=check)
                     published.append(dest)
                     result_paths[name] = dest
                 emit(1.0)
@@ -591,7 +547,7 @@ def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
                     path.unlink(missing_ok=True)
                 raise
             warnings = (f'Clipped {clipped} sample(s) during 16-bit PCM quantization.',) if clipped else ()
-            return RenderResult(Path(request.source), span, info.rate_hz, len(output_channels), span.frames,
+            return RenderResult(Path(request.source), span, info.rate_hz, n_out, span.frames,
                                 span.frames/info.rate_hz, result_paths, hashes, clipped, warnings=warnings)
     finally:
         if not existed:
@@ -772,170 +728,39 @@ def render(
             f"{request.max_working_bytes} bytes; select a shorter interval."
         )
 
-    channel_samples = [array("h") for _ in range(info.channels)]
-    needs_swap = sys.byteorder != "little"
-    for block in read_blocks(
-        source,
-        span=SampleSpan(ctx_start, ctx_end),
-        block_frames=request.block_frames,
+    treated_parts: list[np.ndarray] = []
+    residual_parts: list[np.ndarray] = []
+
+    def _progress(done: int, total: int) -> None:
+        if on_event is not None and total > 0:
+            _emit(0.95 * done / total)
+
+    for start, treated, original in _run_chains(
+        request, info, output_channels, ctx_start, ctx_end, _check_cancelled, _progress
     ):
-        _check_cancelled()
-        if info.channels == 1:
-            channel_samples[0].frombytes(block.pcm16)
-        else:
-            interleaved = array("h")
-            interleaved.frombytes(block.pcm16)
-            if needs_swap:
-                interleaved.byteswap()
-            channel_samples[0].extend(interleaved[0::2])
-            channel_samples[1].extend(interleaved[1::2])
-    if info.channels == 1 and needs_swap:
-        channel_samples[0].byteswap()
+        lo = max(start, span.start_frame)
+        hi = min(start + treated.shape[0], span.end_frame)
+        if lo < hi:
+            t = treated[lo - start : hi - start]
+            treated_parts.append(t)
+            residual_parts.append(original[lo - start : hi - start] - t)
+    treated_all = np.concatenate(treated_parts) if treated_parts else np.zeros((0, len(output_channels)))
+    residual_all = np.concatenate(residual_parts) if residual_parts else np.zeros((0, len(output_channels)))
+    if treated_all.shape[0] != span.frames:
+        raise ValueError("Truncated WAV data during render.")
 
-    window = hann_window(size)
-    first_offset = ((ctx_start + hop - size) // hop) * hop
-    global_offsets = range(first_offset, ctx_end, hop)
-    total_stft_frames = len(global_offsets) * info.channels
-    processed_stft_frames = 0
-
-    # Precompute frequency-axis weights for each SpectralGainOp.
-    bin_freqs = [min(k, size - k) * info.rate_hz / size for k in range(size)]
-    spectral_freq_weights: dict[int, list[float]] = {}
-    for op_idx, op in enumerate(request.operations):
-        if isinstance(op, SpectralGainOp) and op.gain_db != 0.0:
-            lo_hz = op.band.low_hz
-            hi_hz = op.band.high_hz
-            fade_hz = op.fade_hz
-            spectral_freq_weights[op_idx] = [
-                _smooth_box_weight(freq, lo_hz, hi_hz, fade_hz) for freq in bin_freqs
-            ]
-
-    trim_start = span.start_frame - ctx_start
-    trim_end = trim_start + span.frames
-
-    treated_channels: list[array] = []
-    residual_channels: list[array] = []
-
-    for ch in range(info.channels):
-        _check_cancelled()
-        orig_ctx = channel_samples[ch]
-        output = array("d", [0.0]) * n_ctx
-        normalization = array("d", [0.0]) * n_ctx
-
-        # Prepare per-channel active operations and per-ProfileDenoiseOp temporal state.
-        active_ops: list[tuple[int, RenderOperation]] = [
-            (op_idx, op)
-            for op_idx, op in enumerate(request.operations)
-            if op.channels is None or ch in op.channels
-        ]
-        denoise_profiles: dict[int, tuple[tuple[float, ...], float]] = {}
-        denoise_previous: dict[int, list[float] | None] = {}
-        for op_idx, op in active_ops:
-            if isinstance(op, ProfileDenoiseOp):
-                assert request.profiles is not None
-                power = _profile_power_for_channel(request.profiles[op.profile_id], ch, size)
-                denoise_profiles[op_idx] = (power, 10.0 ** (-op.limit_db / 20.0))
-                denoise_previous[op_idx] = None
-
-        half_size = size / 2.0
-        for frame_i, global_off in enumerate(global_offsets):
-            if (frame_i & 15) == 0:
-                _check_cancelled()
-
-            local_off = global_off - ctx_start
-            low = max(0, -local_off)
-            high = min(size, n_ctx - local_off)
-            if low >= high:
-                processed_stft_frames += 1
-                continue
-
-            frame = [0.0] * size
-            for i in range(low, high):
-                frame[i] = orig_ctx[local_off + i] * window[i]
-
-            bins = fft_complex(frame, size)
-            gains = [1.0] * size
-
-            frame_center = global_off + half_size
-            for op_idx, op in active_ops:
-                if isinstance(op, ProfileDenoiseOp):
-                    power_bins, minimum_gain = denoise_profiles[op_idx]
-                    op_gains = [
-                        max(
-                            minimum_gain,
-                            math.sqrt(
-                                max(0.0, 1.0 - 2.1 * noise / max(1e-12, abs(value) ** 2))
-                            ),
-                        )
-                        for value, noise in zip(bins, power_bins)
-                    ]
-                    op_gains = [
-                        0.025 * op_gains[i - 1]
-                        + 0.95 * gain
-                        + 0.025 * op_gains[(i + 1) % size]
-                        for i, gain in enumerate(op_gains)
-                    ]
-                    prev = denoise_previous[op_idx]
-                    if prev is not None:
-                        op_gains = [
-                            gain if gain >= old else 0.88 * gain + 0.12 * old
-                            for gain, old in zip(op_gains, prev)
-                        ]
-                    denoise_previous[op_idx] = op_gains
-                    for i in range(size):
-                        gains[i] *= op_gains[i]
-                elif isinstance(op, SpectralGainOp):
-                    if op.gain_db == 0.0:
-                        continue
-                    w_t = _smooth_box_weight(
-                        frame_center,
-                        float(op.span.start_frame),
-                        float(op.span.end_frame),
-                        float(op.fade_frames),
-                    )
-                    if w_t <= 0.0:
-                        continue
-                    w_f_list = spectral_freq_weights[op_idx]
-                    scaled_db = op.gain_db * w_t / 20.0
-                    for k in range(size):
-                        w_f = w_f_list[k]
-                        if w_f > 0.0:
-                            gains[k] *= 10.0 ** (scaled_db * w_f)
-
-            inverted = fft_complex(
-                [value.conjugate() * gain for value, gain in zip(bins, gains)],
-                size,
-            )
-            inv_size = 1.0 / size
-            for i in range(low, high):
-                idx = local_off + i
-                w = window[i]
-                output[idx] += inverted[i].real * w * inv_size
-                normalization[idx] += w * w
-
-            processed_stft_frames += 1
-            if on_event is not None and (frame_i & 31) == 31 and total_stft_frames > 0:
-                _emit(0.95 * processed_stft_frames / total_stft_frames)
-
-        treated_f = array("d", [0.0]) * span.frames
-        residual_f = array("d", [0.0]) * span.frames
-        for out_i, j in enumerate(range(trim_start, trim_end)):
-            norm = normalization[j]
-            orig_val = float(orig_ctx[j])
-            t_val = output[j] / norm if norm > 1e-12 else orig_val
-            treated_f[out_i] = t_val
-            residual_f[out_i] = orig_val - t_val
-
-        treated_channels.append(treated_f)
-        residual_channels.append(residual_f)
+    def _to_array(column: np.ndarray) -> array:
+        out = array("d")
+        out.frombytes(np.ascontiguousarray(column, dtype=np.float64).tobytes())
+        return out
 
     _check_cancelled()
 
     if SourceFingerprint.from_path(source) != fp_before:
         raise ValueError("Source WAV changed during render.")
 
-    treated_tuple = tuple(treated_channels[ch] for ch in output_channels)
-    residual_tuple = tuple(residual_channels[ch] for ch in output_channels)
+    treated_tuple = tuple(_to_array(treated_all[:, i]) for i in range(len(output_channels)))
+    residual_tuple = tuple(_to_array(residual_all[:, i]) for i in range(len(output_channels)))
 
     clipped_samples = 0
     quantized_outputs: dict[str, tuple[array, ...]] = {}

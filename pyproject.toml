@@ -9,11 +9,12 @@ description = "Local, non-destructive Windows audio restoration tool for speech 
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.0",
+]
 
 [project.optional-dependencies]
 ai = [
-    "numpy>=2.0",
     "onnxruntime>=1.19",
 ]
 stems = [

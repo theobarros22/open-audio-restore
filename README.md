@@ -61,7 +61,7 @@ Nossa intenção com o **open-audio-restore** é construir uma ferramenta transp
 
 ## O que já está pronto hoje
 
-Todo o motor central vive em `oar/` usando apenas a **biblioteca padrão do Python 3** (sem dependências externas obrigatórias):
+Todo o motor central vive em `oar/` em **Python 3 + NumPy** (única dependência obrigatória; o instalador Windows já inclui):
 
 - **Leitura WAV PCM16 por blocos e `split` bit-exato (`oar/audio_io.py`, `oar/timeline.py`):** leitura limitada por bloco com detecção de truncamento, suporte a espaços/Unicode e separação L/R em passagem única com publicação atômica sem sobrescrita.
 - **Espectrograma e Waveform navegáveis (`oar/spectral.py`, `oar/waveform.py`):**

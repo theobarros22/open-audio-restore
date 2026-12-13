@@ -17,7 +17,7 @@ $dist = Join-Path $work 'dist'
 if ($LASTEXITCODE -ne 0) { throw 'Windows x64 Python 3.13 is required.' }
 & py -3.13 -m PyInstaller --onedir --windowed --noupx --name OpenAudioRestore `
     --distpath $dist --workpath (Join-Path $work 'pyinstaller') --specpath $spec `
-    --exclude-module numpy --exclude-module onnxruntime --exclude-module torch $studio
+    --exclude-module onnxruntime --exclude-module torch $studio
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
 
 $bundle = Join-Path $dist 'OpenAudioRestore'
@@ -27,6 +27,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the bundled Python installat
 Copy-Item -LiteralPath (Join-Path $pythonRoot 'LICENSE.txt') -Destination (Join-Path $bundle 'PYTHON-LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'runtime-notices.txt') -Destination $bundle
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'TCL-LICENSE.txt') -Destination $bundle
+$numpyLicense = & py -3.13 -c @'
+import importlib.metadata as metadata
+dist = metadata.distribution('numpy')
+suffixes = ('dist-info/LICENSE.txt', 'dist-info/licenses/LICENSE.txt')
+print(next(str(dist.locate_file(f)) for f in dist.files if str(f).replace('\\', '/').endswith(suffixes)))
+'@
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $numpyLicense)) { throw 'Could not locate the numpy license file.' }
+Copy-Item -LiteralPath $numpyLicense -Destination (Join-Path $bundle 'NUMPY-LICENSE.txt')
 $tkLicense = Join-Path $pythonRoot 'tcl/tk8.6/license.terms'
 if (Test-Path -LiteralPath $tkLicense) {
     Copy-Item -LiteralPath $tkLicense -Destination (Join-Path $bundle 'TK-LICENSE.txt')

@@ -50,7 +50,8 @@ class PackagingTests(unittest.TestCase):
                 files = set(wheel.namelist())
                 self.assertTrue({'audio.py', 'studio.py'} <= files, files)
             env = root / 'venv'
-            subprocess.run([sys.executable, '-m', 'venv', str(env)], check=True, capture_output=True)
+            # --system-site-packages exposes the already-installed numpy dependency offline.
+            subprocess.run([sys.executable, '-m', 'venv', '--system-site-packages', str(env)], check=True, capture_output=True)
             scripts = env / ('Scripts' if sys.platform == 'win32' else 'bin')
             python = scripts / ('python.exe' if sys.platform == 'win32' else 'python')
             cli = scripts / ('oar-cli.exe' if sys.platform == 'win32' else 'oar-cli')
