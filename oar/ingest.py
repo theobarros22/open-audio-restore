@@ -1,14 +1,14 @@
-"""Conform common audio inputs into the engine's 16-bit PCM WAV working format.
+"""Conform common audio inputs into a WAV the restoration engine reads natively.
 
-The restoration engine reads mono or stereo 16-bit PCM WAV. This module accepts
-other inputs without touching the original file:
+The engine reads mono or stereo 16-, 24- and 32-bit integer PCM WAV directly.
+Other inputs are converted without touching the original file:
 
-* 16-bit PCM WAV is used as is (no copy).
-* 24-bit and 32-bit integer PCM WAV are reduced to 16 bits with the standard
-  library (keeps the 16 most significant bits, no FFmpeg needed).
-* Float WAV, FLAC, MP3, M4A/AAC, Ogg/Opus, AIFF and Wave64 are decoded by FFmpeg.
-  If the decoded signal peaks above 0 dBFS, it is attenuated to -0.1 dBFS
-  instead of being clipped, and the applied gain is reported.
+* 16/24/32-bit integer PCM WAV is used as is (no copy, no FFmpeg).
+* Float WAV, FLAC, MP3, M4A/AAC, Ogg/Opus, AIFF, Wave64 and 8-bit WAV are
+  decoded by FFmpeg into a 24-bit PCM working copy (no dither needed: 24 bits
+  keep the full resolution of every lossy codec and of 24-bit FLAC). If the
+  decoded signal peaks above 0 dBFS, it is attenuated to -0.1 dBFS instead of
+  being clipped, and the applied gain is reported.
 
 The working copy is content-addressed by the source SHA-256 in a per-user cache
 directory (``OAR_CONFORM_DIR`` overrides it), published atomically and never
@@ -29,10 +29,10 @@ import subprocess
 import tempfile
 import wave
 
-from oar.audio_io import DEFAULT_BLOCK_FRAMES, _publish_without_overwrite, probe
+from oar.audio_io import _publish_without_overwrite, probe
 from oar.timeline import AudioInfo
 
-CONFORM_VERSION = 1
+CONFORM_VERSION = 2
 DEFAULT_CACHE_DIR = Path.home() / ".open-audio-restore" / "conformed"
 CACHE_DIR_ENV = "OAR_CONFORM_DIR"
 SUPPORTED_EXTENSIONS = (
@@ -55,7 +55,7 @@ class ConformCancelled(Exception):
 class ConformResult:
     source: Path
     working: Path
-    method: str  # "native", "pcm-reduce" or "ffmpeg"
+    method: str  # "native" or "ffmpeg"
     source_format: str
     gain_db: float = 0.0
     cached: bool = False
@@ -79,30 +79,13 @@ def _check_cancel(is_cancelled: Callable[[], bool]) -> None:
         raise ConformCancelled("Audio import cancelled.")
 
 
-def is_native_pcm16(path: Path | str) -> bool:
+def is_native(path: Path | str) -> bool:
     """Return True when the engine can read the file directly."""
     try:
         probe(path)
     except (OSError, EOFError, ValueError, wave.Error):
         return False
     return True
-
-
-def _wav_int_layout(path: Path) -> tuple[int, int, int, int] | None:
-    """Return (channels, rate, frames, sample_width) for a 24/32-bit integer PCM WAV."""
-    try:
-        with wave.open(str(path), "rb") as wav:
-            channels, width = wav.getnchannels(), wav.getsampwidth()
-            rate, frames = wav.getframerate(), wav.getnframes()
-            if wav.getcomptype() != "NONE" or width not in (3, 4):
-                return None
-    except (OSError, EOFError, wave.Error):
-        return None
-    if channels not in (1, 2):
-        raise ValueError(f"Only mono or stereo audio is supported; this file has {channels} channels.")
-    if rate <= 0 or frames <= 0:
-        raise ValueError("The audio file is empty.")
-    return channels, rate, frames, width
 
 
 def _sha256(path: Path, is_cancelled: Callable[[], bool]) -> str:
@@ -118,26 +101,6 @@ def _new_temp(cache_dir: Path) -> Path:
     handle = tempfile.NamedTemporaryFile(dir=cache_dir, prefix=".oar-conform-", suffix=".tmp", delete=False)
     handle.close()
     return Path(handle.name)
-
-
-def _reduce_pcm(source: Path, temp: Path, layout: tuple[int, int, int, int],
-                is_cancelled: Callable[[], bool]) -> None:
-    channels, rate, frames, width = layout
-    written = 0
-    with wave.open(str(source), "rb") as reader, temp.open("wb") as raw, wave.open(raw, "wb") as writer:
-        writer.setparams((channels, 2, rate, 0, "NONE", ""))
-        while written < frames:
-            _check_cancel(is_cancelled)
-            count = min(DEFAULT_BLOCK_FRAMES, frames - written)
-            data = reader.readframes(count)
-            if len(data) != count * channels * width:
-                raise ValueError("Truncated WAV data.")
-            out = bytearray(len(data) // width * 2)
-            # Little-endian: the two most significant bytes are the last two of each sample.
-            out[0::2] = data[width - 2::width]
-            out[1::2] = data[width - 1::width]
-            writer.writeframesraw(bytes(out))
-            written += count
 
 
 def _run(executable: str, args: list[str], is_cancelled: Callable[[], bool]) -> tuple[bytes, bytes]:
@@ -173,7 +136,7 @@ def _ffmpeg_tools(ffmpeg: str | None, ffprobe: str | None) -> tuple[str, str]:
     if not ffmpeg_bin or not probe_bin:
         raise ValueError(
             "This format needs FFmpeg and ffprobe on PATH. "
-            "16-bit, 24-bit and 32-bit integer PCM WAV open without FFmpeg."
+            "16-, 24- and 32-bit integer PCM WAV open without FFmpeg."
         )
     return ffmpeg_bin, probe_bin
 
@@ -217,8 +180,8 @@ def _ffmpeg_convert(source: Path, temp: Path, ffmpeg: str | None, ffprobe: str |
         duration = float(stream.get("duration") or 0)
     except ValueError:
         duration = 0.0
-    if duration * rate * channels * 2 > _WAV_MAX_DATA_BYTES:
-        raise ValueError("The file is too long for a 16-bit WAV working copy (4 GiB limit).")
+    if duration * rate * channels * 3 > _WAV_MAX_DATA_BYTES:
+        raise ValueError("The file is too long for a 24-bit WAV working copy (4 GiB limit).")
 
     warnings: list[str] = []
     gain_db = 0.0
@@ -228,13 +191,10 @@ def _ffmpeg_convert(source: Path, temp: Path, ffmpeg: str | None, ffprobe: str |
         warnings.append(
             f"Decoded audio peaked at {peak:+.2f} dBFS; attenuated by {-gain_db:.2f} dB to avoid clipping."
         )
-    filters = []
-    if gain_db:
-        filters.append(f"volume={gain_db}dB")
-    filters.append("aresample=osf=s16:dither_method=triangular")
+    filters = ["-af", f"volume={gain_db}dB"] if gain_db else []
     _run(ffmpeg_bin, ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", *_input_args(source),
-                      "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
-                      "-af", ",".join(filters), "-c:a", "pcm_s16le", "-f", "wav", str(temp)], is_cancelled)
+                      "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1", *filters,
+                      "-c:a", "pcm_s24le", "-rf64", "never", "-f", "wav", str(temp)], is_cancelled)
     fmt = f"{stream.get('codec_name', 'unknown')} {rate} Hz {channels} ch"
     return fmt, gain_db, warnings
 
@@ -257,7 +217,7 @@ def _load_cached(working: Path, source: Path) -> ConformResult | None:
         return None
 
 
-def conform_to_pcm16(
+def conform_audio(
     source: Path | str,
     cache_dir: Path | str | None = None,
     *,
@@ -265,7 +225,7 @@ def conform_to_pcm16(
     ffprobe: str | None = None,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> ConformResult:
-    """Return a 16-bit PCM WAV the engine can read, converting into the cache when needed.
+    """Return a WAV the engine can read, converting into a 24-bit cached copy when needed.
 
     The source file is only read. The working copy is never written over an
     existing file; a valid cached copy for the same content is reused.
@@ -274,10 +234,11 @@ def conform_to_pcm16(
     src = Path(source).resolve()
     if not src.is_file():
         raise ValueError("The audio file does not exist.")
-    if is_native_pcm16(src):
-        return ConformResult(source=src, working=src, method="native", source_format="PCM16 WAV")
+    if is_native(src):
+        info = probe(src)
+        return ConformResult(source=src, working=src, method="native",
+                             source_format=f"PCM{info.sample_width * 8} WAV")
 
-    layout = _wav_int_layout(src)
     if cache_dir is None:
         cache_dir = os.environ.get(CACHE_DIR_ENV) or DEFAULT_CACHE_DIR
     cache = Path(cache_dir)
@@ -295,14 +256,8 @@ def conform_to_pcm16(
     try:
         temp = _new_temp(cache)
         temps.append(temp)
-        if layout is not None:
-            _reduce_pcm(src, temp, layout, cancelled)
-            method = "pcm-reduce"
-            source_format = f"PCM{layout[3] * 8} WAV {layout[1]} Hz {layout[0]} ch"
-            gain_db, warnings = 0.0, []
-        else:
-            source_format, gain_db, warnings = _ffmpeg_convert(src, temp, ffmpeg, ffprobe, cancelled)
-            method = "ffmpeg"
+        source_format, gain_db, warnings = _ffmpeg_convert(src, temp, ffmpeg, ffprobe, cancelled)
+        method = "ffmpeg"
         _check_cancel(cancelled)
         probe(temp)
         result = ConformResult(source=src, working=working, method=method, source_format=source_format,
@@ -324,3 +279,8 @@ def conform_to_pcm16(
             except OSError:
                 pass
         raise
+
+
+# Backwards-compatible names (the working copy is no longer limited to 16 bits).
+conform_to_pcm16 = conform_audio
+is_native_pcm16 = is_native

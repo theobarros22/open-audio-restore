@@ -35,7 +35,7 @@ class StudioImportTests(unittest.TestCase):
                 wav.setparams((1, 2, 8000, 0, "NONE", ""))
                 wav.writeframes(b"\x00\x00" * 10)
             s = self.bare()
-            with patch("studio.conform_to_pcm16") as conform:
+            with patch("studio.conform_audio") as conform:
                 self.assertTrue(s.open_audio(path))
             conform.assert_not_called()
             s.open_wav.assert_called_once_with(path.resolve())
@@ -46,8 +46,8 @@ class StudioImportTests(unittest.TestCase):
         result = ConformResult(source=source, working=working, method="ffmpeg",
                                source_format="mp3 48000 Hz 2 ch", gain_db=-1.2,
                                warnings=("Decoded audio peaked at +1.10 dBFS; attenuated by 1.20 dB to avoid clipping.",))
-        with patch("studio.is_native_pcm16", return_value=False), \
-             patch("studio.conform_to_pcm16", return_value=result), \
+        with patch("studio.is_native", return_value=False), \
+             patch("studio.conform_audio", return_value=result), \
              patch("studio.threading.Thread", _InlineThread):
             self.assertTrue(s.open_audio(source))
         s.open_wav.assert_called_once_with(working)
@@ -58,8 +58,8 @@ class StudioImportTests(unittest.TestCase):
 
     def test_failed_conversion_shows_error_and_unlocks(self):
         s = self.bare()
-        with patch("studio.is_native_pcm16", return_value=False), \
-             patch("studio.conform_to_pcm16", side_effect=ValueError("needs FFmpeg")), \
+        with patch("studio.is_native", return_value=False), \
+             patch("studio.conform_audio", side_effect=ValueError("needs FFmpeg")), \
              patch("studio.threading.Thread", _InlineThread), \
              patch("studio.messagebox.showerror") as showerror:
             s.open_audio(Path("/music/x.flac"))
@@ -70,7 +70,7 @@ class StudioImportTests(unittest.TestCase):
     def test_busy_studio_refuses_a_second_import(self):
         s = self.bare()
         s._import_active = True
-        with patch("studio.conform_to_pcm16") as conform:
+        with patch("studio.conform_audio") as conform:
             self.assertFalse(s.open_audio(Path("/music/x.flac")))
         conform.assert_not_called()
 

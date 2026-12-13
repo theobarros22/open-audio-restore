@@ -1,4 +1,4 @@
-"""Analyze and restore audio files (16-bit PCM WAV natively; other formats via a working copy)."""
+"""Analyze and restore audio files (16/24/32-bit PCM WAV natively; other formats via a working copy)."""
 import argparse
 from array import array
 import cmath
@@ -11,7 +11,7 @@ import sys
 import wave
 
 from oar.audio_io import probe, split_wav
-from oar.ingest import conform_to_pcm16
+from oar.ingest import conform_audio
 from oar.profile import learn_profile
 from oar.render import ProfileDenoiseOp, RenderCancelled, RenderRequest, render
 from oar.spectral import StftConfig
@@ -122,11 +122,11 @@ def main():
 
     try:
         if args.command in ("split", "denoise"):
-            conformed = conform_to_pcm16(args.source)
+            conformed = conform_audio(args.source)
             for warning in conformed.warnings:
                 print(f"warning: {warning}", file=sys.stderr)
             if conformed.converted:
-                print(f"using 16-bit PCM working copy of {conformed.source_format}: {conformed.working}",
+                print(f"using 24-bit PCM working copy of {conformed.source_format}: {conformed.working}",
                       file=sys.stderr)
             args.source = conformed.working
 

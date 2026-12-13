@@ -77,13 +77,13 @@ class CoreContinuationTests(unittest.TestCase):
     def test_cancel_between_write_chunks_removes_temporary(self):
         dest = self.root / 'chunk-cancel.wav'
         cancelled = False
-        original = render_module._iter_interleaved_pcm16_chunks
+        original = render_module._iter_pcm_chunks
         def chunks_and_cancel(*args):
             nonlocal cancelled
             for chunk in original(*args):
                 yield chunk
                 cancelled = True
-        with patch.object(render_module, '_iter_interleaved_pcm16_chunks', chunks_and_cancel):
+        with patch.object(render_module, '_iter_pcm_chunks', chunks_and_cancel):
             with self.assertRaises(RenderCancelled):
                 render(self.request(output_paths={'treated': dest}, block_frames=17), is_cancelled=lambda: cancelled)
         self.assertFalse(dest.exists())
@@ -116,13 +116,13 @@ class CoreContinuationTests(unittest.TestCase):
 
     def test_cancel_during_preview_quantization_is_observed(self):
         cancelled = False
-        original = render_module._quantize_channels
+        original = render_module._quantize_outputs
         def quantize_and_cancel(*args):
             nonlocal cancelled
             result = original(*args)
             cancelled = True
             return result
-        with patch.object(render_module, '_quantize_channels', quantize_and_cancel):
+        with patch.object(render_module, '_quantize_outputs', quantize_and_cancel):
             with self.assertRaises(RenderCancelled):
                 render(self.request(), return_samples=True, is_cancelled=lambda: cancelled)
 

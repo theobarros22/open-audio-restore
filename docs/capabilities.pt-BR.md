@@ -6,8 +6,8 @@ O open-audio-restore é uma ferramenta local para Windows que ajuda a limpar gra
 
 ## Já disponível
 
-- Abrir WAV PCM16 mono ou estéreo, com leitura em blocos e split L/R bit-exato pela linha de comando.
-- Abrir WAV PCM24/PCM32 (sem FFmpeg) e WAV float, FLAC, MP3, M4A/AAC, Ogg/Opus e AIFF (com FFmpeg) por meio de uma cópia de trabalho PCM 16 bits em cache; o original não é alterado.
+- Abrir, editar e exportar WAV PCM16, PCM24 e PCM32 mono ou estéreo na profundidade original, com leitura em blocos e split L/R bit-exato.
+- Abrir WAV float, FLAC, MP3, M4A/AAC, Ogg/Opus e AIFF (com FFmpeg) por meio de uma cópia de trabalho PCM 24 bits em cache; o original não é alterado.
 - Navegar pelo espectrograma por canal e pela visão geral e detalhe de waveform, com zoom, pan e seleção em frames.
 - Aprender perfil de ruído por canal, aplicar redução e máscara espectral localizada, comparar o mesmo trecho e ouvir o resíduo (`original − tratado`).
 - Criar, selecionar, renomear e excluir regiões e marcadores; salvar e reabrir projetos `.oar.json`. O histórico não destrutivo oferece desfazer/refazer durante a sessão.
@@ -20,7 +20,7 @@ O processamento clássico funciona localmente. As leituras são limitadas por bl
 
 - **IA para fala:** existe uma fundação para manifestos, adaptadores e fallback clássico, mas os manifestos de desenvolvimento usam hashes ilustrativos. Pesos, licenças, inferência real e qualidade auditiva ainda precisam de validação antes de apresentar IA como recurso aprovado.
 - **Vocal e acompanhamento:** separação em dois stems, escuta isolada e remix são objetivos sujeitos a modelo verificável e ensaio técnico e perceptivo. Os experimentos descritos no [diário](experiments-log.md) não demonstram que o recurso esteja pronto no aplicativo.
-- **Precisão e escala:** processamento e exportação em 24 bits/float (hoje a cópia de trabalho é 16 bits), bem como render e inferência com memória limitada ao longo de todo o processamento, exigem implementação e testes.
+- **Precisão e escala:** exportação em float 32 bits e IA de voz acima de 16 bits, bem como render e inferência com memória limitada ao longo de todo o processamento, exigem implementação e testes.
 - **Sincronização multicâmera:** medir e corrigir drift entre gravadores ainda depende de ferramenta externa. O artigo sobre [captação Hollyland](gravacao-multicamera-hollyland.md) descreve um fluxo de análise e prevenção.
 - **Distribuição:** build portátil, instalação em Windows limpo, inventário de dependências e release beta ainda exigem validação.
 

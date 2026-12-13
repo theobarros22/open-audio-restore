@@ -342,6 +342,9 @@ class VoiceModelAdapter:
 
         source_path = Path(source)
         info = probe(source_path)
+        if info.sample_width != 2:
+            # Refuse instead of silently writing a 16-bit result from a deeper source.
+            raise ValueError("Voice enhancement currently supports 16-bit PCM sources only.")
         fp_before = SourceFingerprint.from_path(source_path)
         if span is not None and not isinstance(span, SampleSpan):
             raise ValueError("span must be a SampleSpan or None.")

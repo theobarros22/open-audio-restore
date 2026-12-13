@@ -639,10 +639,6 @@ class TestErrorCasesAndPreservation(_TempDirTestCase):
         wav_8bit = _write_pcm_wav(
             self.workdir / "stereo_8bit.wav", bytes([128] * 400), channels=2, sampwidth=1
         )
-        # 3) 24-bit stereo WAV
-        wav_24bit = _write_pcm_wav(
-            self.workdir / "stereo_24bit.wav", bytes(600), channels=2, sampwidth=3
-        )
         # 4) Empty (0-frame) stereo 16-bit WAV
         wav_empty = _write_pcm_wav(
             self.workdir / "empty.wav", b"", channels=2, sampwidth=2
@@ -653,7 +649,6 @@ class TestErrorCasesAndPreservation(_TempDirTestCase):
 
         for label, bad_path in (
             ("8-bit", wav_8bit),
-            ("24-bit", wav_24bit),
             ("empty-0-frames", wav_empty),
             ("garbage", garbage),
         ):
@@ -674,9 +669,8 @@ class TestErrorCasesAndPreservation(_TempDirTestCase):
                 proc = _run_cli("split", bad_path, out_cli)
                 self.assertEqual(_sha256_file(bad_path), before)
                 self.assertEqual(_list_leftover_tmp_files(out_cli), [])
-                # The CLI converts other bit depths into a 16-bit working copy;
-                # 8-bit goes through FFmpeg, 24-bit through the standard library.
-                cli_accepts = label == "24-bit" or (label == "8-bit" and HAS_FFMPEG)
+                # The CLI converts 8-bit WAV into a working copy through FFmpeg.
+                cli_accepts = label == "8-bit" and HAS_FFMPEG
                 if cli_accepts:
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertTrue((out_cli / "L.wav").exists())
@@ -685,6 +679,32 @@ class TestErrorCasesAndPreservation(_TempDirTestCase):
                 self.assertEqual(proc.returncode, 1)
                 self.assertFalse((out_cli / "L.wav").exists())
                 self.assertFalse((out_cli / "R.wav").exists())
+
+    def test_high_bit_depth_split_is_bit_exact(self) -> None:
+        for width in (3, 4):
+            with self.subTest(width=width):
+                frames = 1500
+                left = [((i * 7919) % (1 << (8 * width - 1))) - (1 << (8 * width - 2)) for i in range(frames)]
+                right = [-(v // 3) - 5 for v in left]
+                raw = b"".join(l.to_bytes(width, "little", signed=True) + r.to_bytes(width, "little", signed=True)
+                               for l, r in zip(left, right))
+                source = _write_pcm_wav(self.workdir / f"stereo{width}.wav", raw, channels=2, sampwidth=width)
+                before = _sha256_file(source)
+                info = probe(source)
+                self.assertEqual(info.sample_width, width)
+                for kind in ("api", "cli"):
+                    out = self.workdir / f"split{width}-{kind}"
+                    if kind == "api":
+                        split_wav(source, out, block_frames=256)
+                    else:
+                        proc = _run_cli("split", source, out)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                    for name, values in (("L.wav", left), ("R.wav", right)):
+                        with wave.open(str(out / name), "rb") as wav:
+                            self.assertEqual((wav.getnchannels(), wav.getsampwidth()), (1, width))
+                            data = wav.readframes(wav.getnframes())
+                        self.assertEqual(data, b"".join(v.to_bytes(width, "little", signed=True) for v in values))
+                self.assertEqual(_sha256_file(source), before)
 
     def test_destination_collision_single_existing_file_preserved(self) -> None:
         _, _, interleaved = _make_deterministic_stereo_samples(2500)

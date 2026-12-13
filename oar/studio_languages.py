@@ -8,9 +8,9 @@ _MESSAGES = {
     "Abrir áudio": ("Open audio", "打开音频"),
     "Áudio": ("Audio", "音频"),
     "Convertendo para WAV de trabalho…": ("Converting to a working WAV…", "正在转换为工作 WAV…"),
-    "Original preservado; editando cópia PCM 16 bits de {fmt}: {name}": (
-        "Original kept; editing a 16-bit PCM copy of {fmt}: {name}",
-        "原文件保持不变；正在编辑 {fmt} 的 16 位 PCM 副本：{name}"),
+    "Original preservado; editando cópia PCM 24 bits de {fmt}: {name}": (
+        "Original kept; editing a 24-bit PCM copy of {fmt}: {name}",
+        "原文件保持不变；正在编辑 {fmt} 的 24 位 PCM 副本：{name}"),
     "Abrir projeto": ("Open project", "打开项目"),
     "Salvar projeto": ("Save project", "保存项目"),
     "Exportar MP4": ("Export MP4", "导出 MP4"),
