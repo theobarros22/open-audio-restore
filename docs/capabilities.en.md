@@ -6,8 +6,8 @@ open-audio-restore is a local Windows project for inspecting and restoring audio
 
 ## Available now
 
-- Read mono/stereo PCM16 WAV in bounded blocks; split stereo to mono L/R without changing PCM samples.
-- Open PCM24/PCM32 WAV (no FFmpeg) and float WAV, FLAC, MP3, M4A/AAC, Ogg/Opus and AIFF (with FFmpeg) through a cached 16-bit PCM working copy; the original is never modified.
+- Read, edit and export mono/stereo PCM16, PCM24 and PCM32 WAV at the source bit depth in bounded blocks; split stereo to mono L/R without changing samples.
+- Open float WAV, FLAC, MP3, M4A/AAC, Ogg/Opus and AIFF (with FFmpeg) through a cached 24-bit PCM working copy; the original is never modified.
 - Navigate channel-specific spectrograms and waveform overviews with zoom, pan, a frame-based selection and a shared navigation cursor.
 - Learn per-channel noise profiles; apply noise reduction and time-frequency gain masks with smooth edges.
 - Compare a selected passage before/after and listen to the aligned residual (`original − treated`). Export to a new WAV, preserving the original.
@@ -16,7 +16,7 @@ open-audio-restore is a local Windows project for inspecting and restoring audio
 
 ## Planned or under evaluation
 
-- Streaming the entire DSP and model pipeline with bounded memory; 24-bit/float processing and export (the working copy is 16-bit today).
+- Streaming the entire DSP and model pipeline with bounded memory; 32-bit float export and AI voice enhancement above 16-bit.
 - Local speech enhancement with verified model artifacts, licenses, real inference and listening evaluation. Example manifests currently have placeholder hashes.
 - Two aligned vocal/accompaniment stems, isolated listening and leakage evaluation. A simulated adapter is not evidence of a validated model or usable separation.
 - Clipping repair, reverberation reduction, overlapping-speaker separation, four stems, DAW plugins and real-time audio, each subject to separate research and validation.

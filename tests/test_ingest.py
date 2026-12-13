@@ -1,7 +1,6 @@
 """Conforming 24/32-bit WAV and compressed formats into the 16-bit working copy."""
 from __future__ import annotations
 
-from array import array
 import hashlib
 import math
 from pathlib import Path
@@ -18,8 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from oar.audio_io import probe  # noqa: E402
 from oar.ingest import (  # noqa: E402
     ConformCancelled,
+    conform_audio,
     conform_to_pcm16,
-    is_native_pcm16,
+    is_native,
 )
 
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
@@ -49,11 +49,11 @@ def _write_int_wav(path: Path, width: int, channels: int, frames: int) -> list[i
     return expected
 
 
-def _read_pcm16(path: Path) -> array:
+def _read_pcm24(path: Path) -> list[int]:
     with wave.open(str(path), "rb") as wav:
-        samples = array("h")
-        samples.frombytes(wav.readframes(wav.getnframes()))
-    return samples
+        assert wav.getsampwidth() == 3
+        raw = wav.readframes(wav.getnframes())
+    return [int.from_bytes(raw[i:i + 3], "little", signed=True) for i in range(0, len(raw), 3)]
 
 
 def _ffmpeg(*args: str) -> None:
@@ -74,72 +74,38 @@ class StdlibConformTests(IngestTestCase):
         with wave.open(str(source), "wb") as wav:
             wav.setparams((2, 2, RATE, 0, "NONE", ""))
             wav.writeframes(b"\x01\x00\x02\x00" * 100)
-        result = conform_to_pcm16(source, self.cache)
+        result = conform_audio(source, self.cache)
         self.assertEqual(result.working, source.resolve())
         self.assertFalse(result.converted)
         self.assertFalse(self.cache.exists())
 
-    def test_pcm24_and_pcm32_keep_the_16_most_significant_bits_without_ffmpeg(self):
+    def test_pcm24_and_pcm32_open_natively_without_ffmpeg(self):
         for width in (3, 4):
             with self.subTest(width=width), patch("oar.ingest.shutil.which", return_value=None):
                 source = self.root / f"in{width}.wav"
-                expected = _write_int_wav(source, width, 2, 4800)
-                before = _sha(source)
-                self.assertFalse(is_native_pcm16(source))
-                result = conform_to_pcm16(source, self.cache)
-                self.assertEqual(result.method, "pcm-reduce")
-                self.assertEqual(result.source_format, f"PCM{width * 8} WAV {RATE} Hz 2 ch")
-                self.assertEqual(list(_read_pcm16(result.working)), expected)
-                info = probe(result.working)
-                self.assertEqual((info.channels, info.rate_hz, info.frames), (2, RATE, 4800))
-                self.assertEqual(_sha(source), before, "the original must never change")
-                self.assertTrue(result.working.is_relative_to(self.cache))
-
-    def test_second_open_reuses_the_cached_copy(self):
-        source = self.root / "in.wav"
-        _write_int_wav(source, 3, 1, 2000)
-        first = conform_to_pcm16(source, self.cache)
-        stamp = first.working.stat().st_mtime_ns
-        second = conform_to_pcm16(source, self.cache)
-        self.assertTrue(second.cached)
-        self.assertEqual(second.working, first.working)
-        self.assertEqual(second.working.stat().st_mtime_ns, stamp)
-        self.assertEqual(second.source_format, first.source_format)
-
-    def test_damaged_cache_entry_is_never_overwritten(self):
-        source = self.root / "in.wav"
-        _write_int_wav(source, 3, 1, 2000)
-        first = conform_to_pcm16(source, self.cache)
-        first.working.write_bytes(b"not a wav")
-        with self.assertRaisesRegex(ValueError, "damaged working copy"):
-            conform_to_pcm16(source, self.cache)
-        self.assertEqual(first.working.read_bytes(), b"not a wav")
-
-    def test_more_than_two_channels_is_refused(self):
-        source = self.root / "multi.wav"
-        _write_int_wav(source, 3, 4, 100)
-        with self.assertRaisesRegex(ValueError, "4 channels"):
-            conform_to_pcm16(source, self.cache)
-
-    def test_cancel_leaves_no_files(self):
-        source = self.root / "in.wav"
-        _write_int_wav(source, 3, 2, 2000)
-        calls = iter([False, False, True])
-        with self.assertRaises(ConformCancelled):
-            conform_to_pcm16(source, self.cache, is_cancelled=lambda: next(calls, True))
-        self.assertEqual(list(self.cache.iterdir()), [])
+                _write_int_wav(source, width, 2, 4800)
+                self.assertTrue(is_native(source))
+                result = conform_audio(source, self.cache)
+                self.assertEqual(result.method, "native")
+                self.assertEqual(result.working, source.resolve())
+                self.assertEqual(result.source_format, f"PCM{width * 8} WAV")
+                self.assertEqual(probe(source).sample_width, width)
+                self.assertFalse(self.cache.exists())
 
     def test_formats_needing_ffmpeg_explain_when_it_is_missing(self):
         source = self.root / "song.flac"
         source.write_bytes(b"fLaC" + b"\x00" * 64)
         with patch("oar.ingest.shutil.which", return_value=None):
             with self.assertRaisesRegex(ValueError, "FFmpeg"):
-                conform_to_pcm16(source, self.cache)
+                conform_audio(source, self.cache)
         self.assertEqual([p for p in self.cache.iterdir()], [])
 
     def test_missing_source_is_refused(self):
         with self.assertRaisesRegex(ValueError, "does not exist"):
-            conform_to_pcm16(self.root / "nope.mp3", self.cache)
+            conform_audio(self.root / "nope.mp3", self.cache)
+
+    def test_old_names_remain_available(self):
+        self.assertIs(conform_to_pcm16, conform_audio)
 
 
 @unittest.skipUnless(HAS_FFMPEG, "FFmpeg and ffprobe are required")
@@ -161,10 +127,10 @@ class FfmpegConformTests(IngestTestCase):
             with self.subTest(name=name):
                 source = self._tone(name, codec)
                 before = _sha(source)
-                result = conform_to_pcm16(source, self.cache)
+                result = conform_audio(source, self.cache)
                 self.assertEqual(result.method, "ffmpeg")
                 info = probe(result.working)
-                self.assertEqual((info.channels, info.rate_hz), (2, RATE))
+                self.assertEqual((info.channels, info.rate_hz, info.sample_width), (2, RATE, 3))
                 # Lossy decoders may pad by up to one codec frame.
                 self.assertAlmostEqual(info.frames / RATE, 2.0, delta=0.05)
                 self.assertEqual(result.gain_db, 0.0)
@@ -172,22 +138,55 @@ class FfmpegConformTests(IngestTestCase):
 
     def test_float_overs_are_attenuated_instead_of_clipped(self):
         source = self._tone("hot.wav", ["-c:a", "pcm_f32le"], volume_db=24.0)  # decoded peak is above 0 dBFS
-        result = conform_to_pcm16(source, self.cache)
+        result = conform_audio(source, self.cache)
         self.assertLess(result.gain_db, -1.0)
         self.assertTrue(result.warnings and "attenuated" in result.warnings[0])
-        samples = _read_pcm16(result.working)
+        samples = _read_pcm24(result.working)
         peak = max(abs(v) for v in samples)
-        self.assertLess(peak, 32767)
-        self.assertGreater(peak, 32767 * 10 ** (-0.5 / 20))
-        cached = conform_to_pcm16(source, self.cache)
+        full = (1 << 23) - 1
+        self.assertLess(peak, full)
+        self.assertGreater(peak, full * 10 ** (-0.5 / 20))
+        cached = conform_audio(source, self.cache)
         self.assertTrue(cached.cached)
         self.assertEqual(cached.warnings, result.warnings)
+
+    def test_second_open_reuses_the_cached_copy(self):
+        source = self._tone("cached.flac", ["-c:a", "flac"])
+        first = conform_audio(source, self.cache)
+        stamp = first.working.stat().st_mtime_ns
+        second = conform_audio(source, self.cache)
+        self.assertTrue(second.cached)
+        self.assertEqual(second.working, first.working)
+        self.assertEqual(second.working.stat().st_mtime_ns, stamp)
+        self.assertEqual(second.source_format, first.source_format)
+
+    def test_damaged_cache_entry_is_never_overwritten(self):
+        source = self._tone("damaged.flac", ["-c:a", "flac"])
+        first = conform_audio(source, self.cache)
+        first.working.write_bytes(b"not a wav")
+        with self.assertRaisesRegex(ValueError, "damaged working copy"):
+            conform_audio(source, self.cache)
+        self.assertEqual(first.working.read_bytes(), b"not a wav")
+
+    def test_more_than_two_channels_is_refused(self):
+        source = self.root / "multi.flac"
+        _ffmpeg("-f", "lavfi", "-i", f"sine=frequency=440:duration=0.5:sample_rate={RATE}",
+                "-af", "aformat=channel_layouts=quad", "-c:a", "flac", str(source))
+        with self.assertRaisesRegex(ValueError, "4 channels"):
+            conform_audio(source, self.cache)
+
+    def test_cancel_leaves_no_files(self):
+        source = self._tone("cancel.flac", ["-c:a", "flac"])
+        calls = iter([False, False, True])
+        with self.assertRaises(ConformCancelled):
+            conform_audio(source, self.cache, is_cancelled=lambda: next(calls, True))
+        self.assertEqual(list(self.cache.iterdir()), [])
 
     def test_non_audio_file_is_refused_without_leftovers(self):
         source = self.root / "notes.mp3"
         source.write_text("just text", encoding="utf-8")
         with self.assertRaises(ValueError):
-            conform_to_pcm16(source, self.cache)
+            conform_audio(source, self.cache)
         self.assertEqual(list(self.cache.iterdir()), [])
 
     def test_playlist_formats_are_not_followed(self):
@@ -195,7 +194,7 @@ class FfmpegConformTests(IngestTestCase):
         playlist = self.root / "list.mp3"
         playlist.write_text(f"ffconcat version 1.0\nfile '{target}'\n", encoding="utf-8")
         with self.assertRaises(ValueError):
-            conform_to_pcm16(playlist, self.cache)
+            conform_audio(playlist, self.cache)
 
 
 if __name__ == "__main__":

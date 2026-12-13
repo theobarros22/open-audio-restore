@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from oar.audio_io import DEFAULT_BLOCK_FRAMES, probe, read_blocks
-from oar.dsp import full_spectrum, hann as dsp_hann, pcm16_block
+from oar.dsp import full_spectrum, hann as dsp_hann, pcm_block
 from oar.spectral import SourceFingerprint, StftConfig
 from oar.timeline import AudioInfo, SampleSpan
 
@@ -292,7 +292,7 @@ def learn_profile(
     for block in read_blocks(path, span=span, block_frames=DEFAULT_BLOCK_FRAMES):
         if block.rate_hz != audio_info.rate_hz or block.channels != audio_info.channels:
             raise ValueError("Source WAV format changed while learning noise profile.")
-        pending = np.concatenate([pending, pcm16_block(block.pcm16, audio_info.channels)])
+        pending = np.concatenate([pending, pcm_block(block.raw, audio_info.channels, block.sample_width)])
         read_frames += block.frames
         available = (pending.shape[0] - size) // hop + 1 if pending.shape[0] >= size else 0
         available = min(available, offset_count - processed)

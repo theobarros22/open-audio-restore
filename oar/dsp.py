@@ -225,9 +225,48 @@ def quantize_pcm16(values: np.ndarray) -> tuple[np.ndarray, int]:
     return np.clip(rounded, -32768, 32767).astype("<i2"), clipped
 
 
+def quantize_pcm(values: np.ndarray, sample_width: int) -> tuple[bytes, int]:
+    """Quantize float samples in 16-bit units to little-endian PCM of `sample_width` bytes.
+
+    Returns (bytes, clipped_count). 16-bit output is identical to quantize_pcm16.
+    """
+    if sample_width == 2:
+        pcm, clipped = quantize_pcm16(values)
+        return pcm.tobytes(), clipped
+    if sample_width not in (3, 4):
+        raise ValueError("sample_width must be 2, 3 or 4 bytes.")
+    bits = 8 * sample_width
+    low, high = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+    rounded = np.rint(np.asarray(values, dtype=np.float64) * float(1 << (bits - 16)))
+    clipped = int(np.count_nonzero((rounded < low) | (rounded > high)))
+    ints = np.clip(rounded, low, high).astype("<i4")
+    if sample_width == 4:
+        return ints.tobytes(), clipped
+    return np.ascontiguousarray(ints.reshape(-1, 1).view(np.uint8)[:, :3]).tobytes(), clipped
+
+
 def pcm16_block(raw: bytes, channels: int) -> np.ndarray:
     """Decode little-endian interleaved PCM16 bytes into float64 (frames, channels)."""
     return np.frombuffer(raw, dtype="<i2").reshape(-1, channels).astype(np.float64)
+
+
+def pcm_block(raw: bytes, channels: int, sample_width: int) -> np.ndarray:
+    """Decode interleaved integer PCM into float64 (frames, channels) in 16-bit units.
+
+    A 24-bit sample of value v becomes v / 256, so noise profiles, gains and
+    clipping thresholds keep the same meaning for every bit depth.
+    """
+    if sample_width == 2:
+        return pcm16_block(raw, channels)
+    if sample_width == 4:
+        ints = np.frombuffer(raw, dtype="<i4")
+    elif sample_width == 3:
+        bytes3 = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3).astype(np.int32)
+        ints = bytes3[:, 0] | (bytes3[:, 1] << 8) | (bytes3[:, 2] << 16)
+        ints = np.where(ints >= 1 << 23, ints - (1 << 24), ints)
+    else:
+        raise ValueError("sample_width must be 2, 3 or 4 bytes.")
+    return (ints.astype(np.float64) / float(1 << (8 * sample_width - 16))).reshape(-1, channels)
 
 
 def spectrum_magnitudes(frames: np.ndarray, size: int, full_scale: float) -> np.ndarray:

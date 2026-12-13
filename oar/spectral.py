@@ -1,7 +1,6 @@
 """Pure-Python STFT spectrogram engine, LRU tile cache, and PPM renderer."""
 from __future__ import annotations
 
-from array import array
 import cmath
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -15,7 +14,7 @@ import wave
 import numpy as np
 
 from oar.audio_io import DEFAULT_BLOCK_FRAMES, probe, read_blocks
-from oar.dsp import quantize_db_u8, spectrum_magnitudes
+from oar.dsp import pcm_block, quantize_db_u8, spectrum_magnitudes
 from oar.timeline import AudioInfo, SampleSpan
 
 FORMAT_VERSION = 1
@@ -340,20 +339,15 @@ def analyze_tile(
     if stride <= fft_size:
         read_start = col_frames[0]
         read_end = min(audio_info.frames, col_frames[-1] + fft_size)
-        buf = array("h")
-        for block in read_blocks(
-            path,
-            SampleSpan(read_start, read_end),
-            block_frames=DEFAULT_BLOCK_FRAMES,
-        ):
-            if channels == 1:
-                buf.frombytes(block.pcm16)
-            else:
-                interleaved = array("h")
-                interleaved.frombytes(block.pcm16)
-                buf.extend(interleaved[channel::channels])
-
-        samples = np.frombuffer(buf, dtype=np.int16).astype(np.float64)
+        parts = [
+            pcm_block(block.raw, channels, block.sample_width)[:, channel]
+            for block in read_blocks(
+                path,
+                SampleSpan(read_start, read_end),
+                block_frames=DEFAULT_BLOCK_FRAMES,
+            )
+        ]
+        samples = np.concatenate(parts) if parts else np.zeros(0)
         samples = np.concatenate([samples, np.zeros(fft_size)])
         views = np.lib.stride_tricks.sliding_window_view(samples, fft_size)
         starts = np.asarray(col_frames, dtype=np.int64) - read_start
@@ -365,22 +359,20 @@ def analyze_tile(
             if (
                 wav.getcomptype() != "NONE"
                 or wav.getnchannels() != channels
-                or wav.getsampwidth() != 2
+                or wav.getsampwidth() != audio_info.sample_width
                 or wav.getnframes() < audio_info.frames
             ):
                 raise ValueError("WAV header does not match expected AudioInfo.")
+            width = audio_info.sample_width
             for col_frame in col_frames:
                 to_read = min(fft_size, audio_info.frames - col_frame)
                 wav.setpos(col_frame)
                 raw = wav.readframes(to_read)
-                expected_bytes = to_read * channels * 2
+                expected_bytes = to_read * channels * width
                 if len(raw) != expected_bytes:
                     raise ValueError("Truncated WAV data.")
-                tmp = array("h")
-                tmp.frombytes(raw)
-                window_samples = tmp if channels == 1 else tmp[channel::channels]
                 column = np.zeros((1, fft_size))
-                column[0, : len(window_samples)] = np.frombuffer(window_samples, dtype=np.int16)
+                column[0, :to_read] = pcm_block(raw, channels, width)[:, channel]
                 mags = spectrum_magnitudes(column, fft_size, _PCM16_FULL_SCALE)
                 out += quantize_db_u8(mags, drange_db, _MIN_MAG)
 

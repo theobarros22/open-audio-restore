@@ -63,7 +63,7 @@ Nossa intenção com o **open-audio-restore** é construir uma ferramenta transp
 
 Todo o motor central vive em `oar/` em **Python 3 + NumPy** (única dependência obrigatória; o instalador Windows já inclui):
 
-- **Leitura WAV PCM16 por blocos e `split` bit-exato (`oar/audio_io.py`, `oar/timeline.py`):** leitura limitada por bloco com detecção de truncamento, suporte a espaços/Unicode e separação L/R em passagem única com publicação atômica sem sobrescrita.
+- **Leitura WAV PCM16/24/32 por blocos e `split` bit-exato (`oar/audio_io.py`, `oar/timeline.py`):** leitura limitada por bloco com detecção de truncamento, suporte a espaços/Unicode e separação L/R em passagem única com publicação atômica sem sobrescrita.
 - **Espectrograma e Waveform navegáveis (`oar/spectral.py`, `oar/waveform.py`):**
   - FFT real empacotada em Python puro com grade globalmente ancorada, cache LRU por canal com invalidação automática por fingerprint e troca de paleta sem recomputar FFT.
   - Visão geral min/max por canal com preservação de impulso de 1 amostra, antífase por canal, zoom na seleção, clique para navegar e zoom vertical apenas de exibição.
@@ -95,8 +95,9 @@ python studio.py
 
 No Studio você pode:
 - Abrir áudio mono ou estéreo e navegar pela **visão geral min/max** e pelo detalhe em **Espectrograma** ou **Waveform**.
-  - WAV PCM16 abre direto. WAV PCM24/PCM32 abre sem FFmpeg. WAV float, FLAC, MP3, M4A/AAC, Ogg/Opus e AIFF precisam de `ffmpeg` e `ffprobe` no `PATH`.
-  - Esses formatos viram uma **cópia de trabalho PCM 16 bits** em `%USERPROFILE%\.open-audio-restore\conformed`, reaproveitada pelo SHA-256 do arquivo. O original nunca é alterado. A edição e a exportação continuam em 16 bits; se o áudio decodificado passar de 0 dBFS, ele é atenuado para −0,1 dBFS e o Studio avisa o ganho aplicado.
+  - WAV PCM16, PCM24 e PCM32 abrem direto, sem FFmpeg, e são **editados e exportados na mesma profundidade** do original. WAV float, FLAC, MP3, M4A/AAC, Ogg/Opus e AIFF precisam de `ffmpeg` e `ffprobe` no `PATH`.
+  - Esses formatos viram uma **cópia de trabalho PCM 24 bits** em `%USERPROFILE%\.open-audio-restore\conformed`, reaproveitada pelo SHA-256 do arquivo. O original nunca é alterado. Se o áudio decodificado passar de 0 dBFS, ele é atenuado para −0,1 dBFS e o Studio avisa o ganho aplicado.
+  - As prévias de escuta (antes/depois/resíduo) tocam em 16 bits; a exportação usa a profundidade do arquivo de trabalho.
 - Usar **Zoom + / Zoom - / Zoom seleção / Ver tudo**, arrastar no gráfico para selecionar um trecho em frames inteiros e gerenciar **Regiões** (criar, selecionar, renomear, excluir, ouvir e exportar).
 - Aplicar **Reduzir ruído** (por perfil) ou **Aplicar máscara** (banda de frequência + ganho em dB), cancelar processamentos longos e comparar **Ouvir antes**, **Ouvir depois** e **Ouvir resíduo**.
 - Usar **Desfazer / Refazer** (`Ctrl+Z` / `Ctrl+Y`), **Salvar/Abrir projeto (`.oar.json`)** e **Salvar WAV** sem sobrescrever o original.

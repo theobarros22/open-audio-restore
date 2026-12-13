@@ -17,7 +17,7 @@ import wave
 import winsound
 
 from oar.audio_io import probe
-from oar.ingest import SUPPORTED_EXTENSIONS, conform_to_pcm16, is_native_pcm16
+from oar.ingest import SUPPORTED_EXTENSIONS, conform_audio, is_native
 from oar.history import EditHistory, HistoryEntry
 from oar.profile import NoiseProfile, learn_profile
 from oar.project import Project, SourceSelectionRequired, load_project, resolve_project_source, save_project
@@ -365,18 +365,18 @@ class Studio:
             self.open_audio(Path(path))
 
     def open_audio(self, path) -> bool:
-        """Open any supported audio file; non-PCM16 inputs get a cached 16-bit working copy."""
+        """Open any supported audio file; non-WAV inputs get a cached 24-bit working copy."""
         if self.render_job_active or getattr(self, "_import_active", False):
             return False
         resolved = Path(path).resolve()
-        if is_native_pcm16(resolved):
+        if is_native(resolved):
             return self.open_wav(resolved)
         self._import_active = True
         self.status.set(self.translate("Convertendo para WAV de trabalho…"))
 
         def worker():
             try:
-                result = conform_to_pcm16(resolved)
+                result = conform_audio(resolved)
             except Exception as error:  # reported to the user on the Tk thread
                 self._schedule(self._on_import_failed, str(error))
                 return
@@ -394,7 +394,7 @@ class Studio:
         self._import_active = False
         if not self.open_wav(result.working):
             return
-        note = self.translate("Original preservado; editando cópia PCM 16 bits de {fmt}: {name}").format(
+        note = self.translate("Original preservado; editando cópia PCM 24 bits de {fmt}: {name}").format(
             fmt=result.source_format, name=result.source.name)
         if result.warnings:
             note = f"{note} · {result.warnings[0]}"
@@ -478,7 +478,7 @@ class Studio:
         self.history = None
         self.history = EditHistory(self._build_project_snapshot(), description="Abrir WAV")
         self._set_entries("0", "")
-        self.filename.set(f"{info.path.name}  ·  {info.rate_hz:,} Hz  ·  {info.duration_s:.2f} s")
+        self.filename.set(f"{info.path.name}  ·  {info.rate_hz:,} Hz  ·  {info.sample_width * 8} bits  ·  {info.duration_s:.2f} s")
         self._build_plots()
         self._refresh_regions_ui()
         self._refresh_markers_ui()
@@ -701,7 +701,7 @@ class Studio:
         self.anchor_frame = None
         self.history = EditHistory(self._build_project_snapshot(), description="Recarregar WAV")
         self._set_entries("0", "")
-        self.filename.set(f"{new_info.path.name}  ·  {new_info.rate_hz:,} Hz  ·  {new_info.duration_s:.2f} s")
+        self.filename.set(f"{new_info.path.name}  ·  {new_info.rate_hz:,} Hz  ·  {new_info.sample_width * 8} bits  ·  {new_info.duration_s:.2f} s")
         self._build_plots()
         self._refresh_regions_ui()
         self._refresh_markers_ui()
@@ -1604,6 +1604,8 @@ class Studio:
                     profiles=profiles_map,
                     config=config,
                     expected_fingerprint=fingerprint,
+                    # Exports keep the source bit depth; playback previews are 16-bit.
+                    sample_width=None if destination is not None else 2,
                 )
                 result = render(
                     request,
@@ -1867,6 +1869,7 @@ class Studio:
                     profiles=profiles_map,
                     config=config,
                     expected_fingerprint=fingerprint,
+                    sample_width=2,  # playback previews only; exports re-render at source depth
                 )
                 result = render(
                     request,

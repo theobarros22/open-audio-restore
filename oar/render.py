@@ -8,13 +8,13 @@ import hashlib
 import math
 import os
 from pathlib import Path
-import sys
 import tempfile
 from typing import Any
 import wave
 
 from oar.audio_io import (
     DEFAULT_BLOCK_FRAMES,
+    SUPPORTED_SAMPLE_WIDTHS,
     _publish_without_overwrite,
     probe,
     read_blocks,
@@ -26,8 +26,8 @@ from oar.dsp import (
     ChannelChain,
     DenoiseStage,
     half_spectrum,
-    pcm16_block,
-    quantize_pcm16,
+    pcm_block,
+    quantize_pcm,
     smooth_box_weights,
     stream_stft,
 )
@@ -220,6 +220,8 @@ class RenderRequest:
     block_frames: int = DEFAULT_BLOCK_FRAMES
     channels: tuple[int, ...] | None = None
     max_working_bytes: int = DEFAULT_RENDER_MEMORY_BUDGET
+    # Output bytes per sample; None keeps the source depth (exports). Use 2 for previews.
+    sample_width: int | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.source, str):
@@ -251,6 +253,8 @@ class RenderRequest:
         budget = _validate_int(self.max_working_bytes, "max_working_bytes")
         if budget <= 0:
             raise ValueError("max_working_bytes must be a positive integer.")
+        if self.sample_width is not None and self.sample_width not in SUPPORTED_SAMPLE_WIDTHS:
+            raise ValueError("sample_width must be None, 2, 3 or 4.")
 
 
 @dataclass(frozen=True)
@@ -289,8 +293,9 @@ def write_wav_atomic(
     pcm16_chunks: Iterable[bytes],
     *,
     before_publish: Callable[[], None] | None = None,
+    sample_width: int = 2,
 ) -> str:
-    """Atomically write a mono or stereo 16-bit PCM WAV without overwriting existing files.
+    """Atomically write a mono or stereo integer PCM WAV without overwriting existing files.
 
     Returns the lowercase SHA-256 hex digest of the written WAV file.
     """
@@ -312,7 +317,9 @@ def write_wav_atomic(
     created_dir = not parent.exists()
     parent.mkdir(parents=True, exist_ok=True)
 
-    frame_bytes = channels * 2
+    if sample_width not in SUPPORTED_SAMPLE_WIDTHS:
+        raise ValueError("sample_width must be 2, 3 or 4.")
+    frame_bytes = channels * sample_width
     temp_paths: list[Path] = []
     published: list[Path] = []
     tmp_file = None
@@ -328,10 +335,10 @@ def write_wav_atomic(
         temp_paths.append(temp_path)
 
         wav_handle = wave.open(tmp_file, "wb")
-        wav_handle.setparams((channels, 2, rate_hz, 0, "NONE", ""))
+        wav_handle.setparams((channels, sample_width, rate_hz, 0, "NONE", ""))
         for chunk in pcm16_chunks:
             if len(chunk) % frame_bytes != 0:
-                raise ValueError("PCM16 chunk length is not aligned to frame size.")
+                raise ValueError("PCM chunk length is not aligned to frame size.")
             if chunk:
                 wav_handle.writeframesraw(chunk)
 
@@ -408,48 +415,15 @@ def _profile_power_for_channel(profile: NoiseProfile, channel: int, fft_size: in
     )
 
 
-def _quantize_channels(
-    channel_arrays: tuple[array, ...],
-) -> tuple[tuple[array, ...], int]:
-    """Quantize float64 per-channel arrays to int16, returning (pcm_arrays, clipped_count)."""
-    clipped = 0
-    out: list[array] = []
-    for ch_arr in channel_arrays:
-        pcm, count = quantize_pcm16(np.frombuffer(ch_arr, dtype=np.float64) if len(ch_arr) else np.zeros(0))
-        clipped += count
-        pcm_arr = array("h")
-        pcm_arr.frombytes(pcm.astype("=i2").tobytes())
-        out.append(pcm_arr)
-    return tuple(out), clipped
+def _quantize_outputs(values: np.ndarray, sample_width: int) -> tuple[bytes, int]:
+    """Quantize (frames, channels) float samples in 16-bit units to interleaved PCM bytes."""
+    return quantize_pcm(values, sample_width)
 
 
-def _iter_interleaved_pcm16_chunks(
-    pcm_channels: tuple[array, ...],
-    block_frames: int,
-) -> Iterable[bytes]:
-    """Yield little-endian interleaved PCM16 byte chunks from per-channel int16 arrays."""
-    n_channels = len(pcm_channels)
-    n_frames = len(pcm_channels[0])
-    needs_swap = sys.byteorder != "little"
-
-    if n_channels == 1:
-        mono = pcm_channels[0]
-        for start in range(0, n_frames, block_frames):
-            chunk = mono[start : start + block_frames]
-            if needs_swap:
-                chunk.byteswap()
-            yield chunk.tobytes()
-        return
-
-    left, right = pcm_channels
-    for start in range(0, n_frames, block_frames):
-        end = min(n_frames, start + block_frames)
-        interleaved = array("h", [0]) * ((end - start) * 2)
-        interleaved[0::2] = left[start:end]
-        interleaved[1::2] = right[start:end]
-        if needs_swap:
-            interleaved.byteswap()
-        yield interleaved.tobytes()
+def _iter_pcm_chunks(data: bytes, chunk_bytes: int) -> Iterable[bytes]:
+    """Yield frame-aligned chunks of interleaved PCM bytes."""
+    for start in range(0, len(data), chunk_bytes):
+        yield data[start:start + chunk_bytes]
 
 
 def _build_chains(request, info, output_channels, size: int) -> list[ChannelChain]:
@@ -476,14 +450,14 @@ def _build_chains(request, info, output_channels, size: int) -> list[ChannelChai
 def _run_chains(request, info, output_channels, ctx_start, ctx_end, check, progress):
     """Stream (start, treated, original) chunks over the render context."""
     size, hop = request.config.fft_size, request.config.hop_size
-    blocks = (pcm16_block(block.pcm16, info.channels)
+    blocks = (pcm_block(block.raw, info.channels, info.sample_width)
               for block in read_blocks(request.source, SampleSpan(ctx_start, ctx_end), request.block_frames))
     return stream_stft(blocks, _build_chains(request, info, output_channels, size), list(output_channels),
                        ctx_start, ctx_end, size, hop, check=check, progress=progress)
 
 
 def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
-                check, emit):
+                check, emit, out_width=2):
     """Render with bounded memory, spooling interleaved PCM16 per output before publication."""
     clipped = 0
     n_out = len(output_channels)
@@ -511,14 +485,14 @@ def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
                     t = treated[lo - start:hi - start]
                     for name in request.outputs:
                         values = t if name == 'treated' else original[lo - start:hi - start] - t
-                        pcm, count = quantize_pcm16(values)
+                        pcm, count = quantize_pcm(values, out_width)
                         clipped += count
-                        files[name].write(pcm.tobytes())
+                        files[name].write(pcm)
             finally:
                 for handle in files.values():
                     handle.close()
             check()
-            frame_bytes = 2 * n_out
+            frame_bytes = out_width * n_out
             for path in spool.values():
                 if path.stat().st_size != span.frames * frame_bytes:
                     raise ValueError("Truncated WAV data during render.")
@@ -532,12 +506,9 @@ def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
                                 data = handle.read(request.block_frames * frame_bytes)
                                 if not data:
                                     break
-                                if sys.byteorder != 'little':
-                                    swapped = array('h', data)
-                                    swapped.byteswap()
-                                    data = swapped.tobytes()
                                 yield data
-                    hashes[name] = write_wav_atomic(dest, info.rate_hz, n_out, chunks(), before_publish=check)
+                    hashes[name] = write_wav_atomic(dest, info.rate_hz, n_out, chunks(), before_publish=check,
+                                                    sample_width=out_width)
                     published.append(dest)
                     result_paths[name] = dest
                 emit(1.0)
@@ -546,7 +517,8 @@ def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
                 for path in published:
                     path.unlink(missing_ok=True)
                 raise
-            warnings = (f'Clipped {clipped} sample(s) during 16-bit PCM quantization.',) if clipped else ()
+            warnings = ((f'Clipped {clipped} sample(s) during {8 * out_width}-bit PCM quantization.',)
+                        if clipped else ())
             return RenderResult(Path(request.source), span, info.rate_hz, n_out, span.frames,
                                 span.frames/info.rate_hz, result_paths, hashes, clipped, warnings=warnings)
     finally:
@@ -579,6 +551,7 @@ def render(
     source = Path(request.source)
     info: AudioInfo = probe(source)
     output_channels = request.channels if request.channels is not None else tuple(range(info.channels))
+    out_width = request.sample_width or info.sample_width
     if any(channel >= info.channels for channel in output_channels):
         raise ValueError("Render channel out of range for source.")
     fp_before = SourceFingerprint.from_path(source)
@@ -669,17 +642,12 @@ def render(
                 processed_frames += block.frames
                 _emit(0.95 * processed_frames / (span.frames * len(request.outputs)))
                 if name == "residual":
-                    yield bytes(block.frames * len(output_channels) * 2)
-                elif output_channels == tuple(range(info.channels)):
-                    yield block.pcm16
+                    yield bytes(block.frames * len(output_channels) * out_width)
+                elif output_channels == tuple(range(info.channels)) and out_width == info.sample_width:
+                    yield block.raw
                 else:
-                    samples = array("h")
-                    samples.frombytes(block.pcm16)
-                    selected = array("h")
-                    for frame in range(block.frames):
-                        for channel in output_channels:
-                            selected.append(samples[frame * info.channels + channel])
-                    yield selected.tobytes()
+                    samples = pcm_block(block.raw, info.channels, info.sample_width)
+                    yield quantize_pcm(samples[:, list(output_channels)], out_width)[0]
 
         output_paths: dict[str, Path] = {}
         output_hashes: dict[str, str] = {}
@@ -690,7 +658,7 @@ def render(
                 dest = resolved_output_paths[name]
                 output_hashes[name] = write_wav_atomic(
                     dest, info.rate_hz, len(output_channels), chunks(name),
-                    before_publish=check_publication,
+                    before_publish=check_publication, sample_width=out_width,
                 )
                 written.append(dest)
                 output_paths[name] = dest
@@ -722,7 +690,7 @@ def render(
                     if SourceFingerprint.from_path(source) != fp_before:
                         raise ValueError("Source WAV changed during render.")
                 return _stream_dsp(request, info, span, output_channels, resolved_output_paths,
-                                   ctx_start, ctx_end, check_stream, _emit)
+                                   ctx_start, ctx_end, check_stream, _emit, out_width)
         raise ValueError(
             f"Estimated render memory {estimated_bytes} bytes exceeds memory budget "
             f"{request.max_working_bytes} bytes; select a shorter interval."
@@ -763,17 +731,18 @@ def render(
     residual_tuple = tuple(_to_array(residual_all[:, i]) for i in range(len(output_channels)))
 
     clipped_samples = 0
-    quantized_outputs: dict[str, tuple[array, ...]] = {}
+    quantized_outputs: dict[str, bytes] = {}
     for out_name in request.outputs:
-        ch_arrays = treated_tuple if out_name == "treated" else residual_tuple
-        pcm_ch, clipped = _quantize_channels(ch_arrays)
-        quantized_outputs[out_name] = pcm_ch
+        values = treated_all if out_name == "treated" else residual_all
+        pcm, clipped = _quantize_outputs(values, out_width)
+        quantized_outputs[out_name] = pcm
         clipped_samples += clipped
+        _check_cancelled()
 
     warnings_list: list[str] = []
     if clipped_samples > 0:
         warnings_list.append(
-            f"Clipped {clipped_samples} sample(s) during 16-bit PCM quantization."
+            f"Clipped {clipped_samples} sample(s) during {8 * out_width}-bit PCM quantization."
         )
 
     output_paths_out: dict[str, Path] = {}
@@ -794,13 +763,13 @@ def render(
             for out_name in request.outputs:
                 _check_cancelled()
                 dest_path = resolved_output_paths[out_name]
-                chunks = _iter_interleaved_pcm16_chunks(
+                chunks = _iter_pcm_chunks(
                     quantized_outputs[out_name],
-                    request.block_frames,
+                    request.block_frames * len(output_channels) * out_width,
                 )
                 sha_hex = write_wav_atomic(
                     dest_path, info.rate_hz, len(output_channels), _checked_chunks(chunks),
-                    before_publish=_check_publication,
+                    before_publish=_check_publication, sample_width=out_width,
                 )
                 written_paths.append(dest_path)
                 output_paths_out[out_name] = dest_path
