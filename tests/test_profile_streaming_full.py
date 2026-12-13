@@ -41,7 +41,7 @@ class StreamingProfileTests(unittest.TestCase):
                     sums[i] += abs(value)**2 / len(offsets)
             expected.append(tuple(sums))
         original_read = profile.read_blocks
-        original_fft = profile.fft_complex
+        original_fft = profile._frame_powers
         state = {'blocks': 0, 'first_fft': None}
         def blocks(path, span, block_frames):
             for block in original_read(path, span, block_frames=113):
@@ -51,9 +51,15 @@ class StreamingProfileTests(unittest.TestCase):
             if state['first_fft'] is None:
                 state['first_fft'] = state['blocks']
             return original_fft(*args)
-        with patch.object(profile, 'read_blocks', side_effect=blocks), patch.object(profile, 'fft_complex', side_effect=fft):
+        with patch.object(profile, 'read_blocks', side_effect=blocks), patch.object(profile, '_frame_powers', side_effect=fft):
             result = profile.learn_profile(self.path, span, config=config)
-        self.assertEqual(result.power_bins, tuple(expected))
+        # numpy FFT vs the legacy radix-2 reference: equal up to float rounding.
+        self.assertEqual(len(result.power_bins), len(expected))
+        for got, want in zip(result.power_bins, expected):
+            self.assertEqual(len(got), len(want))
+            peak = max(want)
+            for g, w in zip(got, want):
+                self.assertAlmostEqual(g, w, delta=peak * 1e-12)
         self.assertLess(state['first_fft'], state['blocks'])
 
     def test_changed_source_is_rejected_without_returning_profile(self):

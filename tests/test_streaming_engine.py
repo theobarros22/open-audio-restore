@@ -37,7 +37,7 @@ class StreamingIdentityTests(unittest.TestCase):
             channels=(1,), block_frames=97, max_working_bytes=1500000,
             outputs=('treated', 'residual'),
             output_paths={'treated': output, 'residual': residual})
-        with patch('oar.render.fft_complex', side_effect=AssertionError('FFT not needed')):
+        with patch('oar.render.stream_stft', side_effect=AssertionError('FFT not needed')):
             result = render(request)
         with wave.open(str(output), 'rb') as f:
             self.assertEqual((f.getnchannels(), f.getnframes()), (1, 38988))

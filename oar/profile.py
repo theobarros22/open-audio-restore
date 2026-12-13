@@ -1,16 +1,17 @@
 """Noise profile extraction, serialization, and legacy-compatible FFT primitives."""
 from __future__ import annotations
 
-from array import array
 import cmath
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 import math
 from pathlib import Path
-import sys
+
+import numpy as np
 
 from oar.audio_io import DEFAULT_BLOCK_FRAMES, probe, read_blocks
+from oar.dsp import full_spectrum, hann as dsp_hann, pcm16_block
 from oar.spectral import SourceFingerprint, StftConfig
 from oar.timeline import AudioInfo, SampleSpan
 
@@ -258,6 +259,12 @@ class NoiseProfile:
         )
 
 
+def _frame_powers(frames: np.ndarray, size: int) -> np.ndarray:
+    """Power spectra |rfft(frame * hann)|^2 for each row of `frames` (positive bins)."""
+    spectrum = np.fft.rfft(frames * dsp_hann(size), axis=1)
+    return spectrum.real ** 2 + spectrum.imag ** 2
+
+
 def learn_profile(
     path: Path | str,
     span: SampleSpan,
@@ -276,45 +283,34 @@ def learn_profile(
         )
 
     fingerprint = SourceFingerprint.from_path(path)
-    channel_samples = [array("h") for _ in range(audio_info.channels)]
-    window = hann_window(cfg.fft_size)
-    offset_count = (span.frames - cfg.fft_size) // cfg.hop_size + 1
-    powers = [[0.0] * cfg.fft_size for _ in range(audio_info.channels)]
+    size, hop = cfg.fft_size, cfg.hop_size
+    offset_count = (span.frames - size) // hop + 1
+    half_sums = np.zeros((audio_info.channels, size // 2 + 1), dtype=np.float64)
+    pending = np.zeros((0, audio_info.channels), dtype=np.float64)
     read_frames = 0
     processed = 0
     for block in read_blocks(path, span=span, block_frames=DEFAULT_BLOCK_FRAMES):
         if block.rate_hz != audio_info.rate_hz or block.channels != audio_info.channels:
             raise ValueError("Source WAV format changed while learning noise profile.")
-        samples = array("h")
-        samples.frombytes(block.pcm16)
-        if sys.byteorder != "little":
-            samples.byteswap()
-        if audio_info.channels == 1:
-            channel_samples[0].extend(samples)
-        else:
-            channel_samples[0].extend(samples[0::2])
-            channel_samples[1].extend(samples[1::2])
+        pending = np.concatenate([pending, pcm16_block(block.pcm16, audio_info.channels)])
         read_frames += block.frames
-        offset = 0
-        while offset + cfg.fft_size <= len(channel_samples[0]):
-            for ch, channel in enumerate(channel_samples):
-                bins = fft_complex(
-                    [sample * weight for sample, weight in zip(
-                        channel[offset : offset + cfg.fft_size], window)],
-                    cfg.fft_size,
-                )
-                for i, value in enumerate(bins):
-                    powers[ch][i] += abs(value) ** 2 / offset_count
-            offset += cfg.hop_size
-            processed += 1
-        if offset:
-            for channel in channel_samples:
-                del channel[:offset]
+        available = (pending.shape[0] - size) // hop + 1 if pending.shape[0] >= size else 0
+        available = min(available, offset_count - processed)
+        if available <= 0:
+            continue
+        starts = np.arange(available) * hop
+        for ch in range(audio_info.channels):
+            frames = np.lib.stride_tricks.sliding_window_view(pending[:, ch], size)[starts]
+            half_sums[ch] += _frame_powers(frames, size).sum(axis=0)
+        processed += available
+        pending = pending[available * hop:]
 
     if read_frames != span.frames or processed != offset_count:
         raise ValueError("Truncated WAV data while learning noise profile.")
     if SourceFingerprint.from_path(path) != fingerprint:
         raise ValueError("Source WAV changed while learning noise profile.")
+    powers = [full_spectrum(half_sums[ch] / offset_count, size).tolist()
+              for ch in range(audio_info.channels)]
     power_bins = [tuple(channel) for channel in powers]
 
     warnings: list[str] = []
