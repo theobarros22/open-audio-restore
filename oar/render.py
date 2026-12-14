@@ -31,6 +31,7 @@ from oar.dsp import (
     smooth_box_weights,
     stream_stft,
 )
+from oar.mastering.dither import DITHER_MODES, make_dither
 from oar.profile import NoiseProfile
 from oar.spectral import SourceFingerprint, StftConfig
 from oar.timeline import AudioInfo, FrequencyBand, SampleSpan
@@ -222,6 +223,8 @@ class RenderRequest:
     max_working_bytes: int = DEFAULT_RENDER_MEMORY_BUDGET
     # Output bytes per sample; None keeps the source depth (exports). Use 2 for previews.
     sample_width: int | None = None
+    # "auto": TPDF dither only when sample_width is below the source depth; "off": plain rounding.
+    dither: str = "auto"
 
     def __post_init__(self) -> None:
         if isinstance(self.source, str):
@@ -255,6 +258,8 @@ class RenderRequest:
             raise ValueError("max_working_bytes must be a positive integer.")
         if self.sample_width is not None and self.sample_width not in SUPPORTED_SAMPLE_WIDTHS:
             raise ValueError("sample_width must be None, 2, 3 or 4.")
+        if self.dither not in DITHER_MODES:
+            raise ValueError(f"dither must be one of {DITHER_MODES}.")
 
 
 @dataclass(frozen=True)
@@ -469,6 +474,8 @@ def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
         if total:
             emit(0.85 * done / total)
 
+    dithers = {name: make_dither(request.dither, info.sample_width, out_width, stream=name)
+               for name in request.outputs}
     try:
         with tempfile.TemporaryDirectory(prefix='.oar-dsp-', dir=parent) as temp_dir:
             spool = {name: Path(temp_dir) / f'{name}.pcm' for name in request.outputs}
@@ -485,6 +492,8 @@ def _stream_dsp(request, info, span, output_channels, paths, ctx_start, ctx_end,
                     t = treated[lo - start:hi - start]
                     for name in request.outputs:
                         values = t if name == 'treated' else original[lo - start:hi - start] - t
+                        if dithers[name] is not None:
+                            values = dithers[name].apply(values)
                         pcm, count = quantize_pcm(values, out_width)
                         clipped += count
                         files[name].write(pcm)
@@ -637,6 +646,7 @@ def render(
         processed_frames = 0
         def chunks(name: str) -> Iterable[bytes]:
             nonlocal processed_frames
+            dither = make_dither(request.dither, info.sample_width, out_width, stream=name)
             for block in read_blocks(source, span=span, block_frames=request.block_frames):
                 check_publication()
                 processed_frames += block.frames
@@ -646,8 +656,10 @@ def render(
                 elif output_channels == tuple(range(info.channels)) and out_width == info.sample_width:
                     yield block.raw
                 else:
-                    samples = pcm_block(block.raw, info.channels, info.sample_width)
-                    yield quantize_pcm(samples[:, list(output_channels)], out_width)[0]
+                    samples = pcm_block(block.raw, info.channels, info.sample_width)[:, list(output_channels)]
+                    if dither is not None:
+                        samples = dither.apply(samples)
+                    yield quantize_pcm(samples, out_width)[0]
 
         output_paths: dict[str, Path] = {}
         output_hashes: dict[str, str] = {}
@@ -734,6 +746,9 @@ def render(
     quantized_outputs: dict[str, bytes] = {}
     for out_name in request.outputs:
         values = treated_all if out_name == "treated" else residual_all
+        dither = make_dither(request.dither, info.sample_width, out_width, stream=out_name)
+        if dither is not None:
+            values = dither.apply(values)
         pcm, clipped = _quantize_outputs(values, out_width)
         quantized_outputs[out_name] = pcm
         clipped_samples += clipped
