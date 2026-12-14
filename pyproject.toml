@@ -25,9 +25,10 @@ stems = [
 [project.scripts]
 oar-cli = "audio:main"
 oar-studio = "studio:main"
+oar-master = "master:main"
 
 [tool.setuptools]
-py-modules = ["audio", "studio"]
+py-modules = ["audio", "studio", "master"]
 
 [tool.setuptools.packages.find]
 include = ["oar*", "benchmarks*"]
