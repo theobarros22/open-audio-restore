@@ -26,7 +26,17 @@ jobs:
 
       - name: Install wheel build tooling
         shell: pwsh
-        run: python -m pip install setuptools==83.0.0 "numpy>=2.0,<3"
+        run: python -m pip install setuptools==83.0.0 "numpy>=2.0,<3" "onnxruntime>=1.19"
+
+      - name: Cache pinned DeepFilterNet3 model
+        uses: actions/cache@v4
+        with:
+          path: test-output/models
+          key: dfn3-c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616
+
+      - name: Fetch and verify DeepFilterNet3 model (SHA-256 pinned)
+        shell: pwsh
+        run: python packaging/fetch_models.py --dest test-output/models --model deepfilternet3-cpu
 
       - name: Verify offline wheel and installed launchers
         shell: pwsh
@@ -38,6 +48,9 @@ jobs:
 
       - name: Run unit and contract tests
         shell: pwsh
+        env:
+          OAR_MODELS_DIR: ${{ github.workspace }}/test-output/models
+          OAR_REQUIRE_MODEL_TESTS: "1"
         run: python -m unittest discover -s tests -v
 
       - name: Run CLI regression suite

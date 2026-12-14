@@ -111,7 +111,10 @@ python audio.py split entrada.wav canais
 python audio.py spectrum entrada.wav espectrogramas
 python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 0.8 --db 12
 python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 0.8 --db 12 --residual residuo.wav
+python audio.py voice entrada.wav voz.wav --limit-db 12 --residual residuo.wav
 ```
+
+**IA de voz local (`voice`).** Usa o DeepFilterNet3 (v0.5.6, pesos MIT/Apache-2.0) em ONNX Runtime na CPU, sem rede e sem *upload*, e não precisa de perfil de ruído. Mantém a profundidade original (16/24/32 bits) e a taxa original: fontes fora de 48 kHz são convertidas com um filtro sinc de banda limitada só para o modelo e voltam à taxa original. `--limit-db` limita a atenuação do ruído (padrão 12 dB, `0` = sem limite) e `--mix` mistura o sinal tratado com o original. O resíduo é original − tratado (soma confere até 1 LSB de quantização). Pelo código-fonte, instale `pip install onnxruntime` e baixe o modelo fixado por SHA-256 com `python packaging/fetch_models.py` (vai para `~/.open-audio-restore/models`); o instalador Windows já traz os dois. Medido em CPU Xeon de 4 núcleos (Linux): RTF 0,027 em 48 kHz mono (~37x tempo real), 0,054 em estéreo 24 bits e 0,10 em 44,1 kHz estéreo (com conversão de taxa); pico de ~0,7–0,95 GB de RAM. Detalhes e limites em [docs/ia-de-voz-deepfilternet3.md](docs/ia-de-voz-deepfilternet3.md).
 
 ### Testes e benchmark
 
@@ -119,6 +122,7 @@ python audio.py denoise entrada.wav limpa.wav --profile-start 0.1 --profile-end 
 python -m unittest discover -s tests -v
 python test_audio.py
 python -m benchmarks.run --out test-output/bench-local
+python -m benchmarks.voice_dfn3 --seconds 120
 ```
 
 ---
@@ -130,7 +134,7 @@ python -m benchmarks.run --out test-output/bench-local
 | **P0** | Baseline reproduzível, fixtures por semente e harness JSON | Concluído (`benchmarks/`) |
 | **P1** | Leitura por blocos, `split` bit-exato, espectrograma + visão geral min/max navegável | Concluído |
 | **P2** | Perfil por canal, máscara tempo-frequência, resíduo, projetos `.oar.json`, regiões e undo/redo | Concluído |
-| **P3** | IA local para fala (manifesto SHA-256, adaptador, fallback clássico) + avaliação DeepFilterNet / DPDFNet2 | Fundação concluída · avaliação de pesos aberta |
+| **P3** | IA local para fala (manifesto SHA-256, adaptador, fallback clássico) com DeepFilterNet3 real | DeepFilterNet3 funcionando no motor e na CLI · botão no Studio e teste com gravações reais em aberto · DPDFNet2 não avaliado |
 | **P4** | Build Windows, CI, avisos de terceiros e release beta | Beta publicada; teste automatizado em Windows Server 2022 concluído |
 | **P5** | Separação voz musical + acompanhamento (2 stems), *de-clipping* de voz estourada e remix equilibrado | Próximo foco prático |
 

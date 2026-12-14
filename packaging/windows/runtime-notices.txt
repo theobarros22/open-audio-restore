@@ -10,4 +10,13 @@ https://pyinstaller.org/en/stable/license.html
 NumPy (BSD-3-Clause) and the libraries it bundles, including OpenBLAS, are
 distributed with their notices in NUMPY-LICENSE.txt.
 
-FFmpeg and optional AI runtimes and model weights are separate from this package.
+ONNX Runtime (MIT, Microsoft) runs the bundled voice model on the CPU, fully
+offline. Its license and third-party notices are in ONNXRUNTIME-LICENSE.txt and
+ONNXRUNTIME-THIRD-PARTY-NOTICES.txt.
+
+The DeepFilterNet3 voice model (models/DeepFilterNet3_onnx.tar.gz, release
+v0.5.6, SHA-256 c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616)
+is by Hendrik Schroeter and is used under the MIT license in
+DEEPFILTERNET-LICENSE.txt.
+
+FFmpeg and the optional stem-separation runtimes are separate from this package.

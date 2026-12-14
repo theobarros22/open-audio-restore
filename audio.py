@@ -104,10 +104,32 @@ def write_wav(path, rate, channels, samples):
         wav.writeframes(samples.tobytes())
 
 
+def voice(args):
+    """Enhance speech with the local DeepFilterNet3 model (no network, no fallback)."""
+    from oar.backends.voice import VOICE_MODEL_MANIFESTS, VoiceEnhanceConfig, VoiceModelAdapter
+
+    if not 0 <= args.limit_db <= 60:
+        raise ValueError("--limit-db must be between 0 (no limit) and 60.")
+    outputs = {"treated": args.output}
+    if args.residual is not None:
+        outputs["residual"] = args.residual
+    adapter = VoiceModelAdapter(VOICE_MODEL_MANIFESTS["deepfilternet3-cpu"], models_dir=args.models_dir)
+    config = VoiceEnhanceConfig(
+        dry_wet=args.mix,
+        attenuation_limit_db=args.limit_db or None,
+        allow_resample=True,
+        allow_classic_fallback=False,
+    )
+    result = adapter.process(args.source, config=config, output_paths=outputs)
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("split", "spectrum", "denoise"):
+    for name in ("split", "spectrum", "denoise", "voice"):
         command = commands.add_parser(name)
         command.add_argument("source", type=Path)
         command.add_argument("output", type=Path)
@@ -118,10 +140,17 @@ def main():
             command.add_argument("--profile-end", type=float, required=True)
             command.add_argument("--db", type=float, default=12)
             command.add_argument("--residual", type=Path, default=None)
+        if name == "voice":
+            command.add_argument("--limit-db", type=float, default=12,
+                                 help="maximum noise attenuation in dB (0 = no limit)")
+            command.add_argument("--mix", type=float, default=1.0,
+                                 help="share of the enhanced signal, 0.0 to 1.0")
+            command.add_argument("--residual", type=Path, default=None)
+            command.add_argument("--models-dir", type=Path, default=None)
     args = parser.parse_args()
 
     try:
-        if args.command in ("split", "denoise"):
+        if args.command in ("split", "denoise", "voice"):
             conformed = conform_audio(args.source)
             for warning in conformed.warnings:
                 print(f"warning: {warning}", file=sys.stderr)
@@ -133,6 +162,9 @@ def main():
         if args.command == "split":
             split_wav(args.source, args.output)
             return 0
+
+        if args.command == "voice":
+            return voice(args)
 
         info = probe(args.source)
         channels = info.channels
@@ -185,7 +217,8 @@ def main():
                 "-lavfi", graph, "-frames:v", "1", "-update", "1", str(path.resolve()),
             ], check=True)
         return 0
-    except (ValueError, OSError, EOFError, wave.Error, subprocess.CalledProcessError, RenderCancelled) as error:
+    except (ValueError, OSError, EOFError, RuntimeError, wave.Error, subprocess.CalledProcessError,
+            RenderCancelled) as error:
         parser.exit(1, f"{error}\n")
 
 

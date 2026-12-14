@@ -15,12 +15,30 @@ $dist = Join-Path $work 'dist'
 
 & py -3.13 -c "import struct,sys; assert sys.platform == 'win32' and struct.calcsize('P') == 8"
 if ($LASTEXITCODE -ne 0) { throw 'Windows x64 Python 3.13 is required.' }
+& py -3.13 -c "import onnxruntime"
+if ($LASTEXITCODE -ne 0) { throw 'onnxruntime is required for the bundled voice model (py -3.13 -m pip install onnxruntime).' }
+# Fetch the pinned DeepFilterNet3 release and verify its SHA-256 before bundling it.
+$models = Join-Path $work 'models'
+& py -3.13 (Join-Path $PSScriptRoot '../fetch_models.py') --dest $models --model deepfilternet3-cpu
+if ($LASTEXITCODE -ne 0) { throw 'Could not fetch or verify the DeepFilterNet3 model.' }
+
 & py -3.13 -m PyInstaller --onedir --windowed --noupx --name OpenAudioRestore `
     --distpath $dist --workpath (Join-Path $work 'pyinstaller') --specpath $spec `
-    --exclude-module onnxruntime --exclude-module torch $studio
+    --hidden-import oar.backends.deepfilternet --hidden-import onnxruntime `
+    --collect-binaries onnxruntime --exclude-module torch $studio
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
 
 $bundle = Join-Path $dist 'OpenAudioRestore'
+New-Item -ItemType Directory -Path (Join-Path $bundle 'models') -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $models 'DeepFilterNet3_onnx.tar.gz') -Destination (Join-Path $bundle 'models')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'DEEPFILTERNET-LICENSE.txt') -Destination $bundle
+$ortRoot = & py -3.13 -c "import pathlib, onnxruntime; print(pathlib.Path(onnxruntime.__file__).parent)"
+$ortNotices = @((Join-Path $ortRoot 'LICENSE'), (Join-Path $ortRoot 'ThirdPartyNotices.txt'))
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $ortNotices[0]) -or -not (Test-Path -LiteralPath $ortNotices[1])) {
+    throw 'Could not locate the onnxruntime license files.'
+}
+Copy-Item -LiteralPath $ortNotices[0] -Destination (Join-Path $bundle 'ONNXRUNTIME-LICENSE.txt')
+Copy-Item -LiteralPath $ortNotices[1] -Destination (Join-Path $bundle 'ONNXRUNTIME-THIRD-PARTY-NOTICES.txt')
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $bundle 'LICENSE.txt')
 $pythonRoot = & py -3.13 -c "import sys; print(sys.base_prefix)"
 if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the bundled Python installation.' }
