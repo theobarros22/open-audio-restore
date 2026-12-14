@@ -1,6 +1,7 @@
 """Studio "Melhorar voz" action: queueing, preview, export at source depth, project round trip."""
 from pathlib import Path
 import queue
+import threading
 import tempfile
 import time
 import tkinter as tk
@@ -36,6 +37,15 @@ class StudioVoiceTests(unittest.TestCase):
         _write_wav(self.src, np.stack([clean + noise, clean + noise], axis=1), SR, 3)
         self.assertTrue(self.app.open_wav(self.src))
         self._pump(lambda: self.app.info is not None)
+        # Runs before the temporary folder is removed (cleanups are LIFO): on
+        # Windows the WAV cannot be deleted while a background reader has it open.
+        self.addCleanup(self._settle)
+
+    def _settle(self):
+        self.app._cancel_view_renders()
+        for thread in threading.enumerate():
+            if thread is not threading.main_thread() and thread.daemon:
+                thread.join(timeout=30)
 
     def _pump(self, done, timeout=180.0):
         end = time.monotonic() + timeout
