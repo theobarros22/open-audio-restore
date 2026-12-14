@@ -72,6 +72,8 @@ Todo o motor central vive em `oar/` em **Python 3 + NumPy** (única dependência
   - Perfil de ruído versionado por canal, máscara retangular tempo-frequência com bordas cossenoides suaves, reconstrução overlap-add com erro unitário `< 1e-5`, exportação alinhada de `tratado` e `resíduo` (`original − tratado`) e cancelamento cooperativo.
 - **Projetos `.oar.json`, Regiões e Desfazer/Refazer (`oar/project.py`, `oar/history.py`):**
   - Salvamento transacional, marcadores e regiões persistentes (mesmo `SampleSpan` para seleção, escuta e exportação), migração de projetos legados, histórico não destrutivo (`EditHistory`) e rejeição de caminhos de exportação embutidos no projeto.
+- **Masterização na linha de comando (`master.py`, `oar/mastering/`):**
+  - Medidor BS.1770-4 / EBU R128 (LUFS integrado, momentâneo, curto prazo, LRA e *true peak*), de-esser de banda dividida, limitador *true peak* com *lookahead*, alvo de LUFS (`--target streaming`) e dither TPDF só quando a exportação reduz a profundidade. Validação, números e limites em [docs/masterizacao.md](docs/masterizacao.md).
 - **Fundação de IA local offline e Benchmarks (`oar/jobs.py`, `oar/models.py`, `oar/backends/voice.py`, `benchmarks/`):**
   - Controlador de jobs em segundo plano, manifesto de modelo com verificação offline de SHA-256, adaptador de fala com compensação de atraso, proteção contra `NaN`/`Inf`, mistura dry/wet, modos estéreo explícitos e fallback clássico offline + harness de benchmark repetível por semente.
 

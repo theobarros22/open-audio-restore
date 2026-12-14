@@ -117,7 +117,8 @@ def true_peak_factor(rate_hz: int) -> int:
 
 
 @lru_cache(maxsize=8)
-def true_peak_polyphase(factor: int, taps_per_phase: int = TRUE_PEAK_TAPS_PER_PHASE) -> np.ndarray:
+def true_peak_polyphase(factor: int, taps_per_phase: int = TRUE_PEAK_TAPS_PER_PHASE,
+                        cutoff: float = 0.485, beta: float = 9.0) -> np.ndarray:
     """Polyphase interpolator matrix (taps_per_phase, factor), Kaiser-windowed sinc.
 
     Column p yields the output at fractional position p / factor. The
@@ -130,8 +131,9 @@ def true_peak_polyphase(factor: int, taps_per_phase: int = TRUE_PEAK_TAPS_PER_PH
     # and under-read a 45-degree fs/4 sine by 0.17 dB.)
     centre = n // 2
     t = (np.arange(n) - centre) / factor
-    cutoff = 0.5 * 0.97  # of the original sample rate; passband flat to ~0.45 fs
-    proto = 2 * cutoff * np.sinc(2 * cutoff * t) * np.kaiser(n + 1, 9.0)[:n]
+    # `cutoff` is a fraction of the original sample rate; 0.485 keeps the
+    # passband flat to ~0.45 fs.
+    proto = 2 * cutoff * np.sinc(2 * cutoff * t) * np.kaiser(n + 1, beta)[:n]
     proto = proto * (factor / proto.sum())
     phases = proto.reshape(taps_per_phase, factor)  # row k, col p -> proto[k*factor + p]
     # Flip taps so a sliding window (oldest -> newest) dotted with a column filters.
