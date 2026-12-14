@@ -18,6 +18,7 @@ from oar.jobs import (
 from oar.models import (
     ModelManifest,
     describe_model,
+    locate_model_artifact,
     onnxruntime_available,
     verify_model_artifact,
 )
@@ -81,6 +82,7 @@ __all__ = [
     "JobStatus",
     "ModelManifest",
     "describe_model",
+    "locate_model_artifact",
     "onnxruntime_available",
     "verify_model_artifact",
     "Marker",

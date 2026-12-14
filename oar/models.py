@@ -5,7 +5,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import importlib.util
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import sys
 from typing import Any
 
 DEFAULT_MODELS_DIR = Path.home() / ".open-audio-restore" / "models"
@@ -232,6 +234,50 @@ def verify_model_artifact(
     return artifact.resolve()
 
 
+def bundled_models_dir() -> Path | None:
+    """Models shipped next to the frozen Windows executable, if any."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "models"
+    return None
+
+
+def model_search_dirs(models_dir: Path | str | None = None) -> tuple[Path, ...]:
+    """Directories searched for model artifacts, in priority order.
+
+    An explicit ``models_dir`` is the only place searched. Otherwise:
+    ``OAR_MODELS_DIR``, the per-user ``~/.open-audio-restore/models`` and the
+    folder bundled with the installed application.
+    """
+    if models_dir is not None:
+        return (Path(models_dir),)
+    dirs: list[Path] = []
+    env = os.environ.get("OAR_MODELS_DIR")
+    if env:
+        dirs.append(Path(env))
+    dirs.append(DEFAULT_MODELS_DIR)
+    bundled = bundled_models_dir()
+    if bundled is not None:
+        dirs.append(bundled)
+    return tuple(dirs)
+
+
+def locate_model_artifact(
+    manifest: ModelManifest,
+    models_dir: Path | str | None = None,
+) -> Path:
+    """Find and verify the first installed copy of a model artifact.
+
+    A copy that exists but fails size or SHA-256 verification raises instead of
+    silently falling through to another directory. No network access.
+    """
+    dirs = model_search_dirs(models_dir)
+    for directory in dirs:
+        if (directory / manifest.filename).is_file():
+            return verify_model_artifact(manifest, directory)
+    searched = ", ".join(str(d) for d in dirs)
+    raise FileNotFoundError(f"Model artifact {manifest.filename} not installed (searched: {searched}).")
+
+
 def describe_model(
     manifest: ModelManifest,
     *,
@@ -244,7 +290,7 @@ def describe_model(
     runtime_ok = onnxruntime_available()
     artifact_verified = False
     try:
-        verify_model_artifact(manifest, models_dir=models_dir)
+        locate_model_artifact(manifest, models_dir=models_dir)
     except FileNotFoundError:
         status = "missing_weights"
     except ValueError:

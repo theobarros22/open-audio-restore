@@ -17,6 +17,14 @@ import wave
 import winsound
 
 from oar.audio_io import probe
+from oar.backends.voice_render import (
+    VOICE_OP_TYPE,
+    VoiceEnhanceOp,
+    VoiceStageCache,
+    render_with_voice,
+    split_operations,
+    voice_model_status,
+)
 from oar.ingest import SUPPORTED_EXTENSIONS, conform_audio, is_native
 from oar.history import EditHistory, HistoryEntry
 from oar.profile import NoiseProfile, learn_profile
@@ -70,6 +78,8 @@ def _operation_from_dict(data: dict) -> RenderOperation:
         return ProfileDenoiseOp.from_dict(data)
     if op_type == "spectral_gain":
         return SpectralGainOp.from_dict(data)
+    if op_type == VOICE_OP_TYPE:
+        return VoiceEnhanceOp.from_dict(data)
     raise ValueError(f"Tipo de operação desconhecido: {op_type!r}")
 
 
@@ -233,7 +243,8 @@ class Studio:
         self.selection_channels: tuple[int, ...] | None = None
         self.cursor_frame: int | None = None
         self.profiles: dict[str, NoiseProfile] = {}
-        self.operations: list[RenderOperation] = []
+        self.operations: list[RenderOperation | VoiceEnhanceOp] = []
+        self.voice_cache = VoiceStageCache(Path(workspace) / "voice-cache")
         self.render_history: list[dict] = []
         self.regions: list[Region] = []
         self.markers: list[Marker] = []
@@ -334,6 +345,7 @@ class Studio:
             (self.stop_button, self.source is not None),
             (self.process_button, idle and loaded and bool(self.plots)),
             (self.mask_button, idle and loaded and bool(self.plots)),
+            (self.voice_button, idle and loaded and bool(self.plots)),
             (self.cancel_button, self.render_job_active),
             (self.zoom_in_button, can_zoom_in),
             (self.zoom_out_button, can_zoom_out),
@@ -1594,11 +1606,12 @@ class Studio:
                     self._schedule(self._on_render_progress, job_seq, label, pct, ())
 
             try:
+                voice_ops, classic_ops = split_operations(operations)
                 request = RenderRequest(
                     source=source,
                     span=region.span,
                     channels=region.channels,
-                    operations=operations,
+                    operations=classic_ops,
                     outputs=(render_output,),
                     output_paths={render_output: out_path},
                     profiles=profiles_map,
@@ -1607,8 +1620,9 @@ class Studio:
                     # Exports keep the source bit depth; playback previews are 16-bit.
                     sample_width=None if destination is not None else 2,
                 )
-                result = render(
+                result = self._render_chain(
                     request,
+                    voice_ops,
                     on_event=on_event,
                     is_cancelled=cancel_event.is_set,
                 )
@@ -1760,6 +1774,60 @@ class Studio:
             history_description=f"Reduzir ruído ({limit_db:g} dB)",
         )
 
+    def _render_chain(self, request, voice_ops, *, on_event, is_cancelled):
+        """Classic render, or the voice stage followed by the classic ops."""
+        if not voice_ops:
+            return render(request, on_event=on_event, is_cancelled=is_cancelled)
+        return render_with_voice(request, voice_ops, cache=self.voice_cache,
+                                 on_event=on_event, is_cancelled=is_cancelled)
+
+    def voice_enhance(self):
+        """Queue local DeepFilterNet3 speech enhancement on the selection (or whole file)."""
+        if self.render_job_active or self.info is None or self.source is None or self.fingerprint is None:
+            return
+        if self._check_source_changed():
+            return
+        try:
+            limit_db = _parse_float(self.voice_limit_db.get(), "Limite (dB)")
+            if not (0.0 <= limit_db <= 60.0):
+                raise ValueError("Limite (dB) deve estar entre 0 (sem limite) e 60.")
+            mix = _parse_float(self.voice_mix.get(), "Mistura (%)")
+            if not (0.0 < mix <= 100.0):
+                raise ValueError("Mistura (%) deve estar entre 1 e 100.")
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        try:
+            status = voice_model_status()
+        except Exception as error:  # describe() must never crash the Studio
+            status = {"status": f"erro: {error}"}
+        if status.get("status") != "ready":
+            self.status.set(
+                "IA de voz indisponível neste computador (modelo ou ONNX Runtime ausente: "
+                f"{status.get('status')}). Nada foi alterado."
+            )
+            return
+        selection = self._valid_selection()
+        if selection is not None and selection.frames >= self.info.frames:
+            selection = None
+        op = VoiceEnhanceOp(span=selection, limit_db=limit_db or None, mix=mix / 100.0)
+        existing_profiles = dict(self.profiles)
+        existing_ops = tuple(self.operations)
+
+        def build_step(cancel_event: threading.Event):
+            if cancel_event.is_set():
+                raise RenderCancelled("Render cancelled.")
+            return ((*existing_ops, op), existing_profiles, op, None, ())
+
+        where = "seleção" if selection is not None else "arquivo inteiro"
+        limit_text = f"{limit_db:g} dB" if limit_db else "sem limite"
+        self._start_render_job(
+            label=f"Melhorando voz com IA local ({where})…",
+            build_step=build_step,
+            done_message="Voz tratada pela IA local. Compare antes, depois e resíduo.",
+            history_description=f"Voz IA ({where}, {limit_text}, {mix:g}%)",
+        )
+
     def apply_mask(self):
         if self.render_job_active or self.info is None or self.source is None or self.fingerprint is None:
             return
@@ -1861,9 +1929,10 @@ class Studio:
                         0,
                         profile_warnings,
                     )
+                voice_ops, classic_ops = split_operations(operations)
                 request = RenderRequest(
                     source=source,
-                    operations=operations,
+                    operations=classic_ops,
                     outputs=("treated", "residual"),
                     output_paths={"treated": treated_path, "residual": residual_path},
                     profiles=profiles_map,
@@ -1871,8 +1940,9 @@ class Studio:
                     expected_fingerprint=fingerprint,
                     sample_width=2,  # playback previews only; exports re-render at source depth
                 )
-                result = render(
+                result = self._render_chain(
                     request,
+                    voice_ops,
                     on_event=on_event,
                     is_cancelled=cancel_event.is_set,
                 )

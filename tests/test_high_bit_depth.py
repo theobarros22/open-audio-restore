@@ -136,9 +136,13 @@ class HighBitDepthTests(unittest.TestCase):
                 diffs = [abs(a - b) for a, b in zip(t24.db_u8, t16.db_u8)]
                 self.assertLessEqual(sum(d > 2 for d in diffs), len(diffs) // 100)
 
-    def test_voice_backend_refuses_deeper_sources(self):
+    def test_generic_voice_runner_refuses_deeper_sources(self):
+        # Injected (generic) runners still work on 16-bit lists; the native
+        # DeepFilterNet3 path handles 24/32-bit and is covered in test_deepfilternet3.
         from oar.backends import voice
-        adapter = voice.VoiceModelAdapter(voice.VOICE_MODEL_MANIFESTS["deepfilternet3-cpu"])
+        adapter = voice.VoiceModelAdapter(
+            voice.VOICE_MODEL_MANIFESTS["deepfilternet3-cpu"], runner=lambda s, r, p: s
+        )
         with self.assertRaisesRegex(ValueError, "16-bit"):
             adapter.process(self.src24)
 

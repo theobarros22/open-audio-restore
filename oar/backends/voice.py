@@ -8,15 +8,21 @@ import math
 import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Any
+import wave
+
+import numpy as np
 
 from oar.audio_io import DEFAULT_BLOCK_FRAMES, probe, read_blocks
+from oar.dsp import pcm_block, quantize_pcm
 from oar.models import (
     ModelManifest,
     describe_model,
+    locate_model_artifact,
     onnxruntime_available,
-    verify_model_artifact,
 )
+from oar import resample
 from oar.profile import NoiseProfile, learn_profile
 from oar.render import (
     ProfileDenoiseOp,
@@ -32,24 +38,30 @@ _PCM16_FULL_SCALE = 32768.0
 _VALID_STEREO_MODES = frozenset({"independent", "explicit_downmix_mono"})
 _VALID_OUTPUT_NAMES = frozenset({"treated", "residual"})
 
-# Reference opt-in manifests with valid 64-hex placeholder SHA-256 digests.
-# Real user-installed weights must match verified release checksums before execution.
+# DeepFilterNet3 is the official v0.5.6 ONNX release tarball, pinned by commit
+# and SHA-256 (enc/erb_dec/df_dec graphs + config.ini, read in memory, never
+# extracted). DPDFNet2 is still a placeholder: its SHA-256 matches no real file,
+# so it always reports missing weights and falls back to classic DSP.
+DEEPFILTERNET3_URL = (
+    "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/"
+    "978576aa8400552a4ce9730838c635aa30db5e61/models/DeepFilterNet3_onnx.tar.gz"
+)
 VOICE_MODEL_MANIFESTS: dict[str, ModelManifest] = {
     "deepfilternet3-cpu": ModelManifest(
         model_id="deepfilternet3-cpu",
-        version="0.5.6-reference-opt-in",
+        version="0.5.6",
         task="voice_denoise",
-        provenance_url="https://github.com/Rikorose/DeepFilterNet",
+        provenance_url=DEEPFILTERNET3_URL,
         code_license="MIT OR Apache-2.0",
         weights_license="MIT OR Apache-2.0",
-        filename="deepfilternet3-cpu.onnx",
-        sha256="0" * 64,
-        size_bytes=8_600_000,
+        filename="DeepFilterNet3_onnx.tar.gz",
+        sha256="c94d91f70911001c946e0fabb4aa9adc37045f45a03b56008cb0c8244cb63616",
+        size_bytes=7_983_136,
         sample_rate_hz=48000,
         input_shape=(1, "frames"),
         output_shape=(1, "frames"),
         stateful=True,
-        delay_frames=480,
+        delay_frames=0,
         providers=("CPUExecutionProvider",),
     ),
     "dpdfnet2-cpu": ModelManifest(
@@ -294,6 +306,7 @@ class VoiceModelAdapter:
         self.manifest = manifest
         self.models_dir = Path(models_dir) if models_dir is not None else None
         self._runner = runner
+        self._native_models: dict[str, Any] = {}
 
     def describe(self) -> dict[str, Any]:
         """Return readiness metadata for this adapter's model manifest."""
@@ -307,10 +320,235 @@ class VoiceModelAdapter:
         if not onnxruntime_available():
             return None, RuntimeError("ONNX Runtime is not installed.")
         try:
-            artifact = verify_model_artifact(self.manifest, self.models_dir)
+            artifact = locate_model_artifact(self.manifest, self.models_dir)
         except (FileNotFoundError, ValueError) as exc:
             return None, exc
         return _make_onnx_runner(artifact), None
+
+    def _resolve_native(self, cfg: VoiceEnhanceConfig) -> tuple[Any | None, Exception | None]:
+        """Load (once) the native engine for this manifest, or explain why not."""
+        if not onnxruntime_available():
+            return None, RuntimeError("ONNX Runtime is not installed.")
+        try:
+            artifact = locate_model_artifact(self.manifest, self.models_dir)
+        except (FileNotFoundError, ValueError) as exc:
+            return None, exc
+        loader = _NATIVE_ENGINES[self.manifest.model_id]
+        provider = cfg.provider
+        key = f"{artifact}|{provider}"
+        if key in self._native_models:
+            return self._native_models[key], None
+        try:
+            model = loader(artifact, provider)
+        except Exception as exc:  # onnxruntime raises its own exception types
+            if provider == "CPUExecutionProvider" or not cfg.allow_cpu_fallback:
+                return None, RuntimeError(f"Could not load {self.manifest.model_id}: {exc}")
+            try:
+                model = loader(artifact, "CPUExecutionProvider")
+            except Exception as cpu_exc:
+                return None, RuntimeError(f"Could not load {self.manifest.model_id}: {cpu_exc}")
+            model.fallback_note = (
+                f"Provider {provider!r} failed ({exc}); fell back to 'CPUExecutionProvider'."
+            )
+        self._native_models[key] = model
+        return model, None
+
+    def _process_native(
+        self,
+        model: Any,
+        source_path: Path,
+        info: Any,
+        span: SampleSpan,
+        cfg: VoiceEnhanceConfig,
+        resolved_outputs: dict[str, Path] | None,
+        fp_before: SourceFingerprint,
+        emit: Callable[[str, float], None],
+        check_cancelled: Callable[[], None],
+        return_samples: bool,
+    ) -> VoiceProcessResult:
+        """Stream a WAV span through the native model at its native bit depth.
+
+        Memory stays bounded by spooling the 48 kHz model output per channel to
+        a temporary float32 file; the original is only ever read.
+        """
+        from oar.backends import deepfilternet as dfn
+
+        warnings_list: list[str] = []
+        note = getattr(model, "fallback_note", None)
+        if note:
+            warnings_list.append(note)
+        model_rate = self.manifest.sample_rate_hz
+        rate = info.rate_hz
+        resampled_from_hz: int | None = None
+        if rate != model_rate:
+            if not cfg.allow_resample:
+                raise ValueError(
+                    f"Model requires {model_rate} Hz; input is {rate} Hz "
+                    "(set allow_resample=True to resample)."
+                )
+            resampled_from_hz = rate
+            warnings_list.append(
+                f"Resampled input from {rate} Hz to {model_rate} Hz for model inference "
+                "(band-limited sinc) and back."
+            )
+        downmix = info.channels == 2 and cfg.stereo_mode == "explicit_downmix_mono"
+        if downmix:
+            warnings_list.append(
+                "Stereo input explicitly downmixed to mono (stereo_mode='explicit_downmix_mono')."
+            )
+        out_channels = 1 if downmix else info.channels
+        n = span.frames
+        full_scale = _PCM16_FULL_SCALE
+
+        handle = wave.open(str(source_path), "rb")
+
+        def read_dry(a: int, b: int) -> np.ndarray:
+            """Dry samples [a, b) of the span, all output channels, full scale 1.0."""
+            out = np.zeros((b - a, out_channels), dtype=np.float64)
+            lo, hi = max(a, 0), min(b, n)
+            if hi > lo:
+                handle.setpos(span.start_frame + lo)
+                raw = handle.readframes(hi - lo)
+                block = pcm_block(raw, info.channels, info.sample_width) / full_scale
+                if downmix:
+                    block = 0.5 * (block[:, :1] + block[:, 1:2])
+                out[lo - a : hi - a] = block
+            return out
+
+        atten = cfg.attenuation_limit_db
+        provider_used = getattr(model, "provider", cfg.provider)
+        try:
+            with tempfile.TemporaryDirectory(prefix="oar-voice-", ignore_cleanup_errors=True) as tmp:
+                spools: list[np.ndarray] = []
+                for ch in range(out_channels):
+                    check_cancelled()
+
+                    def read_ch(a: int, b: int, ch: int = ch) -> np.ndarray:
+                        return read_dry(a, b)[:, ch]
+
+                    if resampled_from_hz is not None:
+                        n_model = resample.output_length(n, rate, model_rate)
+
+                        def model_in(a: int, b: int, read_ch=read_ch) -> np.ndarray:
+                            return resample.resample_range(read_ch, rate, model_rate, a, b)
+                    else:
+                        n_model = n
+                        model_in = read_ch
+
+                    def progress(p: float, ch: int = ch) -> None:
+                        emit("voice_model", 0.9 * (ch + p) / out_channels)
+
+                    wet_path = Path(tmp) / f"wet{ch}.f32"
+                    with wet_path.open("wb") as spool:
+                        for block in dfn.enhance_iter(
+                            model, model_in, n_samples=n_model, atten_lim_db=atten,
+                            is_cancelled=lambda: _raises(check_cancelled),
+                            on_progress=progress,
+                        ):
+                            _write_finite(spool, block)
+                    wet = _Spool(wet_path, n_model)
+                    if resampled_from_hz is not None:
+                        back_path = Path(tmp) / f"back{ch}.f32"
+                        with back_path.open("wb") as spool:
+                            for a in range(0, n, 1 << 18):
+                                check_cancelled()
+                                b = min(n, a + (1 << 18))
+                                _write_finite(spool, resample.resample_range(wet.read, model_rate, rate, a, b))
+                        wet = _Spool(back_path, n)
+                    spools.append(wet)
+
+                return self._publish_native(
+                    source_path, info, span, cfg, resolved_outputs, fp_before, emit,
+                    check_cancelled, return_samples, read_dry, spools, out_channels,
+                    provider_used, resampled_from_hz, warnings_list,
+                )
+        finally:
+            handle.close()
+
+    def _publish_native(
+        self, source_path, info, span, cfg, resolved_outputs, fp_before, emit,
+        check_cancelled, return_samples, read_dry, spools, out_channels,
+        provider_used, resampled_from_hz, warnings_list,
+    ) -> VoiceProcessResult:
+        n = span.frames
+        dry_wet = cfg.dry_wet
+        width = info.sample_width
+        step = DEFAULT_BLOCK_FRAMES
+
+        def mixed(a: int, b: int) -> tuple[np.ndarray, np.ndarray]:
+            dry = read_dry(a, b)
+            wet = np.stack([s.read(a, b) for s in spools], axis=1)
+            treated = dry_wet * wet + (1.0 - dry_wet) * dry
+            return treated, dry - treated
+
+        def check_publication() -> None:
+            check_cancelled()
+            if SourceFingerprint.from_path(source_path) != fp_before:
+                raise ValueError("Source WAV changed during voice processing.")
+
+        output_paths_out: dict[str, Path] = {}
+        output_hashes: dict[str, str] = {}
+        clipped_total = 0
+        if resolved_outputs:
+            written: list[Path] = []
+            try:
+                for out_name, dest in resolved_outputs.items():
+                    index = 0 if out_name == "treated" else 1
+
+                    def chunks(index: int = index):
+                        nonlocal clipped_total
+                        for a in range(0, n, step):
+                            check_cancelled()
+                            values = mixed(a, min(n, a + step))[index] * _PCM16_FULL_SCALE
+                            data, clipped = quantize_pcm(values.reshape(-1), width)
+                            clipped_total += clipped
+                            yield data
+
+                    output_hashes[out_name] = write_wav_atomic(
+                        dest, info.rate_hz, out_channels, chunks(),
+                        before_publish=check_publication, sample_width=width,
+                    )
+                    written.append(dest)
+                    output_paths_out[out_name] = dest
+                check_publication()
+            except BaseException:
+                for path in written:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
+            if clipped_total:
+                warnings_list.append(
+                    f"Clipped {clipped_total} sample(s) during {8 * width}-bit PCM quantization."
+                )
+        else:
+            check_publication()
+        emit("voice_model", 1.0)
+
+        treated_float = residual_float = None
+        if return_samples:
+            treated, residual = mixed(0, n)
+            treated_float = tuple(array("d", treated[:, c].tobytes()) for c in range(out_channels))
+            residual_float = tuple(array("d", residual[:, c].tobytes()) for c in range(out_channels))
+
+        return VoiceProcessResult(
+            source=source_path,
+            span=span,
+            rate_hz=info.rate_hz,
+            channels=out_channels,
+            frames=n,
+            backend="model",
+            provider_used=provider_used,
+            fallback_reason=None,
+            stereo_mode=cfg.stereo_mode,
+            resampled_from_hz=resampled_from_hz,
+            output_paths=output_paths_out,
+            output_hashes=output_hashes,
+            treated_float=treated_float,
+            residual_float=residual_float,
+            warnings=tuple(warnings_list),
+        )
 
     def process(
         self,
@@ -342,9 +580,6 @@ class VoiceModelAdapter:
 
         source_path = Path(source)
         info = probe(source_path)
-        if info.sample_width != 2:
-            # Refuse instead of silently writing a 16-bit result from a deeper source.
-            raise ValueError("Voice enhancement currently supports 16-bit PCM sources only.")
         fp_before = SourceFingerprint.from_path(source_path)
         if span is not None and not isinstance(span, SampleSpan):
             raise ValueError("span must be a SampleSpan or None.")
@@ -354,7 +589,16 @@ class VoiceModelAdapter:
             raise ValueError("Voice processing span must be non-empty.")
 
         resolved_outputs = _validate_output_paths(output_paths)
-        runner, unavailable_err = self._resolve_runner()
+        if self._runner is None and self.manifest.model_id in _NATIVE_ENGINES:
+            model, unavailable_err = self._resolve_native(cfg)
+            if model is not None:
+                return self._process_native(
+                    model, source_path, info, target_span, cfg, resolved_outputs,
+                    fp_before, _emit, _check_cancelled, return_samples,
+                )
+            runner = None
+        else:
+            runner, unavailable_err = self._resolve_runner()
 
         if runner is None:
             if not cfg.allow_classic_fallback:
@@ -440,6 +684,9 @@ class VoiceModelAdapter:
                 warnings=tuple(warnings_list),
             )
 
+        if info.sample_width != 2:
+            # Refuse instead of silently writing a 16-bit result from a deeper source.
+            raise ValueError("Generic voice model runners support 16-bit PCM sources only.")
         # Model path is available; enforce sample-rate contract before reading audio.
         warnings_list: list[str] = []
         resampled_from_hz: int | None = None
@@ -608,3 +855,45 @@ class VoiceModelAdapter:
             residual_float=residual_tuple if return_samples else None,
             warnings=tuple(warnings_list),
         )
+
+
+class _Spool:
+    """Random access to a float32 spool file without keeping it mapped or open.
+
+    Reads outside ``[0, length)`` are zero, as resampling and mixing expect.
+    """
+
+    def __init__(self, path: Path, length: int) -> None:
+        self.path = path
+        self.length = length
+
+    def read(self, a: int, b: int) -> np.ndarray:
+        out = np.zeros(b - a, dtype=np.float64)
+        lo, hi = max(a, 0), min(b, self.length)
+        if hi > lo:
+            out[lo - a : hi - a] = np.fromfile(self.path, dtype="<f4", count=hi - lo, offset=4 * lo)
+        return out
+
+
+def _write_finite(spool: Any, block: np.ndarray) -> None:
+    data = np.asarray(block, dtype="<f4")
+    if not np.all(np.isfinite(data)):
+        raise ValueError("Model produced non-finite samples (NaN/Inf).")
+    spool.write(data.tobytes())
+
+
+def _raises(check: Callable[[], None]) -> bool:
+    """Adapt a raising cancellation check to a boolean ``is_cancelled`` callback."""
+    check()
+    return False
+
+
+def _load_deepfilternet3(artifact: Path, provider: str) -> Any:
+    from oar.backends.deepfilternet import DeepFilterNet3Model
+
+    return DeepFilterNet3Model(artifact, provider)
+
+
+_NATIVE_ENGINES: dict[str, Callable[[Path, str], Any]] = {
+    "deepfilternet3-cpu": _load_deepfilternet3,
+}

@@ -223,6 +223,14 @@ def build_workspace(app, *, width, overview_height, palettes, default_palette):
     app.start, app.end = tk.StringVar(value="0"), tk.StringVar()
     _fields(treatment, (("Início (s)", app.start), ("Fim (s)", app.end)))
 
+    section(treatment, "Voz IA (local)", 10)
+    app.voice_limit_db = tk.StringVar(value="12")
+    app.voice_mix = tk.StringVar(value="100")
+    _fields(treatment, (("Limite (dB)", app.voice_limit_db), ("Mistura (%)", app.voice_mix)))
+    _button_row(treatment, app, (
+        ("voice_button", "Melhorar voz", app.voice_enhance, "Accent.TButton"),
+    ), panel=True).pack_configure(pady=(4, 0))
+
     section(treatment, "Redução por perfil", 10)
     app.reduction_db = tk.StringVar(value="12")
     _fields(treatment, (("Redução (dB)", app.reduction_db),))
