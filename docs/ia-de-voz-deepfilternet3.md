@@ -1,6 +1,12 @@
 # IA de voz local: DeepFilterNet3
 
-Estado em 14/12/2026. Escopo: motor (`oar/backends/`), CLI (`audio.py voice`) e instalador Windows. O botão no Studio ainda não existe.
+Estado em 14/12/2026. Escopo: motor (`oar/backends/`), CLI (`audio.py voice`), Studio (botão **Melhorar voz**) e instalador Windows.
+
+## No Studio
+
+Aba **Tratamento → Voz IA (local)**: campos **Limite (dB)** (padrão 12; `0` = sem limite) e **Mistura (%)** (padrão 100), botão **Melhorar voz**. Com uma seleção, trata só a seleção (com emenda suave de 10 ms nas bordas); sem seleção, o arquivo inteiro. Entra no histórico (desfazer/refazer), no projeto `.oar.json` e em **Depois**, **Resíduo**, regiões e exportação, que sai na profundidade original. Se o modelo ou o ONNX Runtime não estiverem disponíveis, o Studio avisa e não altera nada.
+
+Ordem de processamento: as operações de voz rodam **primeiro**, sobre o original, e geram um estágio intermediário em cache na profundidade da fonte (reaproveitado entre prévia, regiões e exportação). Redução por perfil e máscaras espectrais são aplicadas depois, sobre esse estágio. O resíduo é sempre original − tratado. Consequência: um perfil de ruído aprendido no original fica um pouco "maior" que o ruído que sobrou depois da IA, ou seja, atenua mais, sempre limitado pelo seu dB. Várias operações de voz são calculadas a partir do original; onde se sobrepõem, a mais recente vale.
 
 ## O que é usado
 
@@ -66,7 +72,7 @@ Estimado comprimindo os binários com LZMA no Linux; o número real só sai do b
 ## Riscos e pendências
 
 1. **Não testado no Windows.** O `build.ps1` agora inclui ONNX Runtime e o modelo, mas o instalador não foi gerado nesta etapa. O ONNX Runtime depende do runtime do Visual C++ (`msvcp140.dll`); se ele faltar numa máquina limpa, a importação falha e o aplicativo cai para o DSP clássico. Validar em Windows 10/11 limpo.
-2. **Studio sem botão.** A IA de voz funciona no motor e na CLI; a integração no Studio (prévia, região, exportação) é o próximo passo.
+2. **Studio testado só no Linux (Xvfb).** O fluxo completo (prévia, exportação 24 bits, projeto) tem teste automatizado, mas não foi usado à mão no Windows.
 3. **Modelo de fala.** O DeepFilterNet3 foi treinado para voz falada; música, canto e efeitos tendem a ser tratados como ruído. Não é ferramenta para equilibrar voz e instrumentos (isso é o P5, stems).
 4. **Reaquecimento do GRU.** A cada 15 s há uma emenda; medida como inaudível nos testes (SI-SDR igual), mas não foi feita escuta cega com gravações reais do usuário.
 5. **Sem métrica perceptual.** SI-SDR e testes sintéticos não substituem PESQ/DNSMOS nem escuta crítica em gravações reais de 24 bits.
