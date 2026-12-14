@@ -62,3 +62,19 @@
    - *Causa:* o `Demucs` sempre grava os stems em `44,1 kHz`, mesmo recebendo `48 kHz`. Ler os stems sem checar `sr_dem` acelera o áudio em `48000/44100 = +8,84%` (adiantando a voz em `~1 s` a cada 12 s).
    - *Regra obrigatória:* sempre verificar `sr_dem` e aplicar `scipy.signal.resample_poly(arr, 48000, sr_dem, axis=0)` quando `sr_dem != 48000` (validado em produção: erro labial caiu de `-828 ms` para **`-28,8 ms` / `0,6 frame`**).
 4. **Render por segmentos sem perda de B-frames:** usar `trim=start=...:duration=...,setpts=PTS-STARTPTS,fps=24000/1001` + `-frames:v` + **`-bf 0`** no `h264_nvenc` para zero perda de frames nas emendas do `concat`.
+
+## 5. Cadeia Vocal Anti-Estouro com `oar.dsp` (Evolução v5_OAR — Show Campo de São Bento)
+
+Quando uma voz ao vivo gravada em mesa já chega com picos acima de `0 dBFS` ou saturação de pré-amp, empurrar o premix direto para um brickwall limiter amplifica os harmônicos ímpares ásperos (`2.4–5.2 kHz` e `6.2–10.5 kHz`). A cadeia aprovada em teste cego A/B/C (`-14.0 LUFS` igualados) combina separação de voz (`htdemucs --two-stems vocals`) com o motor STFT vetorizado do próprio `open-audio-restore`:
+
+1. **Controle de Picos com Lookahead (`3 ms`) no Stem Vocal Isolado:** `ceil_db = -7.5 dBFS`, ataque rápido (`1.8 ms`), release musical (`75 ms`) — segura gritos e picos `+5 dBFS` antes da soma sem esmagar o bus master.
+2. **Atenuação Dinâmica Relativa ao Corpo Vocal:**
+   - Faixa de aspereza (`2.0–5.2 kHz` vs corpo `220–1000 Hz`): limiar relativo `-6.5 dB`, razão `4.5:1`, corte máximo `6.5 dB`, ataque `2 ms`, release `55 ms`.
+   - De-esser (`5.8–10 kHz` vs `250–1800 Hz`): limiar relativo `-10 dB`, razão `4.0:1`, corte máximo `5.0 dB`, ataque `1.5 ms`, release `40 ms`.
+3. **Polimento Espectral STFT via `oar.dsp.stream_stft` (`fft_size=2048`, `hop=512`):**
+   - `BandGainStage` com janela `smooth_box_weights` (raised-cosine, zero phase ringing):
+     - `2.4–4.8 kHz` (`fade=650 Hz`): `-2.6 dB` (remove areia/saturação de pré-amp)
+     - `6.2–10.5 kHz` (`fade=1000 Hz`): `-2.2 dB` (remove chiado metálico de clipping)
+     - `180–380 Hz` (`fade=80 Hz`): `+1.0 dB` (preserva calor/corpo natural da voz)
+4. **Soft-Knee Safety Tamer + Soma com Headroom Limpo:** `tanh` suave acima de `0.38` + soma `0.94 * voz + 1.02 * banda`, seguida de normalização global para `-14.0 LUFS` e limitador True Peak transparente (`alimiter=limit=0.87096:attack=3:release=50:asc=1:level=0`, `-1.2 dBTP`).
+
