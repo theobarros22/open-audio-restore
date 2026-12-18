@@ -3,6 +3,7 @@ import argparse
 from array import array
 import cmath
 from functools import cache
+import json
 import math
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import sys
 import wave
 
 from oar.audio_io import probe, split_wav
+from oar.diagnostics import diagnose_wav
 from oar.profile import learn_profile
 from oar.render import ProfileDenoiseOp, RenderCancelled, RenderRequest, render
 from oar.spectral import StftConfig
@@ -117,9 +119,27 @@ def main():
             command.add_argument("--profile-end", type=float, required=True)
             command.add_argument("--db", type=float, default=12)
             command.add_argument("--residual", type=Path, default=None)
+    diag_cmd = commands.add_parser("diagnose")
+    diag_cmd.add_argument("source", type=Path)
+    diag_cmd.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args()
 
     try:
+        if args.command == "diagnose":
+            diag = diagnose_wav(args.source)
+            if args.as_json:
+                print(json.dumps(diag.to_dict(), indent=2))
+            else:
+                print(
+                    f"{diag.path.name}: {diag.channels}ch {diag.rate_hz} Hz {diag.duration_s:.2f}s | "
+                    f"peak={diag.peak_dbfs} dBFS | rms={diag.rms_dbfs} dBFS | "
+                    f"clips={diag.clipped_samples} | lr_corr={diag.lr_correlation:.4f} | "
+                    f"antiphase={diag.antiphase_detected}"
+                )
+                for w in diag.warnings:
+                    print(f"WARNING: {w}")
+            return 0
+
         if args.command == "split":
             split_wav(args.source, args.output)
             return 0

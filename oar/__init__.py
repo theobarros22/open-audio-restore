@@ -6,6 +6,10 @@ from oar.audio_io import (
     read_blocks,
     split_wav,
 )
+from oar.diagnostics import (
+    AudioDiagnostic,
+    diagnose_wav,
+)
 from oar.history import (
     EditHistory,
     HistoryEntry,
@@ -71,6 +75,7 @@ from oar.waveform import (
 
 __all__ = [
     "AudioBlock",
+    "AudioDiagnostic",
     "AudioInfo",
     "DEFAULT_BLOCK_FRAMES",
     "EditHistory",
@@ -81,6 +86,7 @@ __all__ = [
     "JobStatus",
     "ModelManifest",
     "describe_model",
+    "diagnose_wav",
     "onnxruntime_available",
     "verify_model_artifact",
     "Marker",
