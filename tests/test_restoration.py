@@ -91,7 +91,7 @@ def test_declip_only_touches_clipped_samples_and_respects_the_constraint():
     assert found == pytest.approx(level * 0.995)
     assert np.array_equal(z[~mask, 0], y[~mask])
     assert np.all(np.sign(y[mask]) * z[mask, 0] >= found - 1e-9)
-    assert np.max(np.abs(z)) <= 4.0 * found + 1e-9
+    assert np.max(np.abs(z)) <= 2.0 * found + 1e-9
 
 
 # ------------------------------------------------------------------ polarity

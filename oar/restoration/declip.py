@@ -35,8 +35,10 @@ class DeclipSettings:
     iterations: int = 2
     # Runs longer than this are left alone (too long to rebuild honestly).
     max_run: int = 600
-    # Reconstruction may not exceed this many times the clip level (+12 dB).
-    max_gain: float = 4.0
+    # Reconstruction may not exceed this many times the clip level (+6 dB).
+    # Ground-truth test on the show's camera audio (6.5 % clipped): 4.0 -> 24.3
+    # dB SDR, 2.0 -> 24.6 dB; long runs stop overshooting.
+    max_gain: float = 2.0
 
 
 @dataclass

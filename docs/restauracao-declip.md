@@ -69,6 +69,15 @@ Velocidade: RTF 0,02 a 0,18 por canal (1 % a 10 % clipado). O trecho real de 60 
 mesa (mono invertido, 5,4 % clipado nos dois canais) levou 10,6 s (RTF 0,18), ou seja,
 cerca de 14 min para o show de 75 min.
 
+## Escuta real (19/12)
+
+* PROVA_1 a 4 (com gabarito): Theo ouviu o declip novo mais perto do original que o v6.
+* Trecho real da mesa: Theo preferiu o v6 (K) ao novo (I). Medido: o I tinha 1,5 dB a
+  mais abaixo de 80 Hz e picos reconstruídos maiores (mediana 1,24x contra 1,06x o
+  nível de clip). O teto da reconstrução caiu de +12 dB para +6 dB (`max_gain` 2,0),
+  o que também melhora o gabarito (24,3 para 24,6 dB) e reduz a diferença de grave
+  para 0,6 dB. Teste cego com timbre igualado em andamento.
+
 ## Limites conhecidos
 
 * Trechos clipados acima de 600 amostras (13,6 ms a 44,1 kHz) não são reconstruídos.
