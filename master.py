@@ -7,6 +7,8 @@ Examples:
   python master.py measure mix.wav --target streaming --json
   python master.py process voz.wav voz-deess.wav --deess --residual sibilancia.wav
   python master.py process mix.wav master.wav --target -14 --ceiling -1 --bits 16
+  python master.py restore mesa.wav mesa-restaurada.wav
+  python master.py check master.wav --source mesa.wav
 """
 import argparse
 import json
@@ -19,6 +21,7 @@ import wave
 
 from oar.ingest import conform_audio
 from oar.mastering.chain import process_file
+from oar.mastering.eq import PRESETS as EQ_PRESETS, EqProcessor
 from oar.mastering.dynamics import Deesser, DeesserSettings, LimiterSettings, TruePeakLimiter
 from oar.mastering.loudness import measure_file
 
@@ -88,8 +91,8 @@ def process(args):
             raise ValueError("Cannot reach a loudness target: the input is below the -70 LUFS gate.")
         gain_db = gain
     use_limiter = args.limit or gain_db != 0.0
-    if not (args.deess or use_limiter):
-        raise ValueError("Nothing to do: choose --deess, --limit, --gain or --target.")
+    if not (args.deess or use_limiter or args.eq):
+        raise ValueError("Nothing to do: choose --eq, --deess, --limit, --gain or --target.")
     deess = DeesserSettings(low_hz=args.deess_low, high_hz=args.deess_high, threshold_db=args.deess_threshold,
                             ratio=args.deess_ratio, max_reduction_db=args.deess_max)
     limit = LimiterSettings(ceiling_dbtp=args.ceiling, lookahead_ms=args.lookahead, release_ms=args.release,
@@ -99,6 +102,8 @@ def process(args):
 
     def factory(rate_hz, channels):
         chain = []
+        if args.eq:
+            chain.append(EqProcessor(rate_hz, channels, EQ_PRESETS[args.eq]))
         if args.deess:
             chain.append(Deesser(rate_hz, channels, deess))
         if use_limiter:
@@ -154,9 +159,93 @@ def process(args):
     print(f"True peak:          {_fmt(before.true_peak_dbtp, 'dBTP')} -> {_fmt(after.true_peak_dbtp, 'dBTP')}")
     print(f"Faixa (LRA):        {before.loudness_range_lu:.1f} LU -> {after.loudness_range_lu:.1f} LU")
     for key, value in result.stats.items():
+        if key.startswith("EqProcessor"):
+            print(f"EQ:                 {args.eq}")
+            continue
         label = "De-esser" if key.startswith("Deesser") else "Limitador"
         print(f"{label + ' (máx.):':<20}{-value:.1f} dB de redução")
     print(f"Tempo:              {result.elapsed_s:.2f} s (RTF {result.rtf:.3f})")
+    return 0
+
+
+def _load(path, start, duration):
+    import numpy as np
+    from oar.audio_io import probe, read_blocks
+    from oar.dsp import pcm_block
+    from oar.mastering import FULL_SCALE_16
+    info = probe(path)
+    first = int(start * info.rate_hz)
+    last = None if duration is None else first + int(duration * info.rate_hz)
+    parts, pos = [], 0
+    for block in read_blocks(path, block_frames=1 << 18):
+        x = pcm_block(block.raw, info.channels, info.sample_width) / FULL_SCALE_16
+        lo, hi = max(first - pos, 0), x.shape[0] if last is None else min(last - pos, x.shape[0])
+        if hi > lo:
+            parts.append(x[lo:hi].astype(np.float32))
+        pos += x.shape[0]
+        if last is not None and pos >= last:
+            break
+    data = np.concatenate(parts) if parts else np.zeros((0, info.channels), np.float32)
+    return data.astype(np.float64), info.rate_hz
+
+
+def check(args):
+    from oar.quality import analyze, check as run_check
+    conformed = conform_audio(args.render)
+    data, rate = _load(conformed.working, args.start, args.duration)
+    report = analyze(data, rate)
+    source = None
+    if args.source is not None:
+        src = conform_audio(args.source)
+        source = analyze(*_load(src.working, args.start, args.duration))
+    findings = run_check(report, source)
+    errors = [f for f in findings if f.severity == "erro"]
+    if args.json:
+        print(json.dumps({"render": report.to_dict(), "source": None if source is None else source.to_dict(),
+                          "findings": [f.__dict__ for f in findings], "ok": not errors}, indent=2,
+                         ensure_ascii=False))
+        return 1 if errors else 0
+    for label, rep in (("Fonte", source), ("Render", report)):
+        if rep is None:
+            continue
+        d = rep.to_dict()
+        print(f"{label}: {d['integrated_lufs']} LUFS, LRA {d['loudness_range_lu']} LU, "
+              f"TP {d['true_peak_dbtp']} dBTP, clip {d['clipped_percent']}%, "
+              f"correlação {d['correlation']} ({d['stereo_verdict']})")
+        print("   bandas (dB):  " + "  ".join(f"{k} {v}" for k, v in d["bands_db"].items()))
+    if not findings:
+        print("OK: nenhum problema encontrado.")
+    for f in findings:
+        print(f"[{f.severity.upper()}] {f.code}: {f.message}")
+    return 1 if errors else 0
+
+
+def restore(args):
+    from oar.restoration.declip import DeclipSettings
+    from oar.restoration.run import restore_file
+    if os.path.lexists(args.output):
+        raise ValueError(f"Output already exists: {args.output}")
+    conformed = conform_audio(args.source)
+    for warning in conformed.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    result = restore_file(conformed.working, args.output, declip_on=not args.no_declip,
+                          fix_polarity=not args.keep_polarity, headroom_db=args.headroom,
+                          settings=DeclipSettings(threshold=args.threshold))
+    data = result.to_dict()
+    data["source"] = str(args.source)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return 0
+    s = result.stereo
+    print(f"Saída:              {args.output} (24 bits, {args.headroom:+.1f} dB de folga)")
+    print(f"Estéreo:            correlação {s.correlation:.3f} -> {s.verdict}"
+          + (" (polaridade corrigida, somado em mono)" if result.polarity_fixed else ""))
+    print(f"Clipado (fonte):    " + ", ".join(f"{100 * v:.2f}%" for v in result.clipped_fraction))
+    if result.both_clipped_fraction is not None:
+        print(f"Clipado nos dois:   {100 * result.both_clipped_fraction:.2f}% (o resto veio do outro canal)")
+    print(f"Maior trecho:       {max(result.longest_run)} amostras")
+    print(f"Tempo:              {result.elapsed_s:.1f} s (RTF {data['rtf']})")
+    print("Próximo passo:      master.py process <saída> <master> --target -14")
     return 0
 
 
@@ -184,6 +273,8 @@ def main(argv=None):
     command.add_argument("source", type=Path)
     command.add_argument("output", type=Path)
     command.add_argument("--residual", type=Path, default=None, help="also write what was removed/added")
+    command.add_argument("--eq", choices=sorted(EQ_PRESETS), default=None,
+                         help="linear-phase EQ preset, applied first (show-presenca: +4 dB 3 kHz, +5 dB 7 kHz shelf)")
     command.add_argument("--deess", action="store_true", help="split-band de-esser")
     command.add_argument("--deess-low", type=float, default=5000.0, help="Hz (default 5000)")
     command.add_argument("--deess-high", type=float, default=10000.0, help="Hz (default 10000)")
@@ -201,12 +292,31 @@ def main(argv=None):
                          help="output depth (default: same as source); dither applies when reducing")
     command.add_argument("--no-dither", action="store_true")
     command.add_argument("--json", action="store_true")
+    command = commands.add_parser("restore", help="fix inverted polarity and rebuild clipped peaks")
+    command.add_argument("source", type=Path)
+    command.add_argument("output", type=Path)
+    command.add_argument("--no-declip", action="store_true")
+    command.add_argument("--keep-polarity", action="store_true", help="do not fold an inverted pair to mono")
+    command.add_argument("--headroom", type=float, default=-12.0, help="dB applied to the output (default -12)")
+    command.add_argument("--threshold", type=float, default=0.995,
+                         help="clipped when |x| >= threshold * channel peak (default 0.995)")
+    command.add_argument("--json", action="store_true")
+    command = commands.add_parser("check", help="objective quality report; exit 1 on errors")
+    command.add_argument("render", type=Path)
+    command.add_argument("--source", type=Path, default=None, help="compare against the original")
+    command.add_argument("--start", type=float, default=0.0, help="seconds")
+    command.add_argument("--duration", type=float, default=None, help="seconds (default: whole file)")
+    command.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.command == "measure":
             return measure(args)
         if args.command == "process":
             return process(args)
+        if args.command == "restore":
+            return restore(args)
+        if args.command == "check":
+            return check(args)
     except (ValueError, OSError, EOFError, wave.Error) as error:
         parser.exit(1, f"{error}\n")
     return 1
