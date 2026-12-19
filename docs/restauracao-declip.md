@@ -29,11 +29,13 @@ clipagem**.
   % clipado, correlação, energia por banda) com regras que dão erro para
   sobrecompressão, grave embolado, clipagem, polaridade, true peak e agudo perdido.
   Roda as 10 versões reprovadas: **todas** dão erro de sobrecompressão e grave embolado.
-* `oar/mastering/eq.py`: EQ estático de fase linear (sem atraso, sem borrar fase).
+* `oar/mastering/eq.py`: EQ estático de fase linear (sem atraso, sem borrar fase), com o preset
+  `show-presenca` (+4 dB em 3 kHz, +5 dB acima de 7 kHz, −2 dB abaixo de 180 Hz, HP 40 Hz),
+  escolhido na escuta do show ("melhor o J").
 
 ```
 python master.py restore mesa.wav mesa-restaurada.wav
-python master.py process mesa-restaurada.wav master.wav --target -14 --ceiling -1 --bits 24
+python master.py process mesa-restaurada.wav master.wav --eq show-presenca --target -14 --ceiling -1 --bits 24
 python master.py check master.wav --source mesa.wav
 ```
 

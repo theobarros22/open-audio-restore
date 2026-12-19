@@ -95,3 +95,40 @@ def apply_fir(samples: np.ndarray, fir: np.ndarray) -> np.ndarray:
 
 def equalize(samples: np.ndarray, rate_hz: int, bands, taps: int = 4095) -> np.ndarray:
     return apply_fir(samples, design_fir(bands, rate_hz, taps))
+
+
+# Presets chosen by listening on real material. Keep the reason next to each.
+PRESETS = {
+    # SHOW CAMPO SB, 19/12/2026: preferred over the flat restoration ("melhor o
+    # J") on the desk feed, which is voice-heavy and dull above 2 kHz.
+    "show-presenca": (
+        Band("high_pass", 40.0),
+        Band("low_shelf", 180.0, -2.0),
+        Band("peak", 3000.0, 4.0, 0.8),
+        Band("high_shelf", 7000.0, 5.0),
+    ),
+}
+
+
+class EqProcessor:
+    """Streaming wrapper for ``oar.mastering.chain.Stream`` (frames, channels)."""
+
+    max_reduction_seen_db = 0.0
+
+    def __init__(self, rate_hz: int, channels: int, bands, taps: int = 4095) -> None:
+        self.fir = design_fir(tuple(bands), rate_hz, taps)
+        half = len(self.fir) // 2
+        self.context_before = half
+        self.context_after = half
+        self.channels = channels
+        size = 1 << int(np.ceil(np.log2(65536 + 2 * len(self.fir))))
+        self._size = size
+        self._spec = np.fft.rfft(self.fir, size)
+
+    def process(self, ext: np.ndarray, frames: int) -> np.ndarray:
+        n = ext.shape[0]
+        size = self._size if n + len(self.fir) <= self._size else 1 << int(np.ceil(np.log2(n + len(self.fir))))
+        spec = self._spec if size == self._size else np.fft.rfft(self.fir, size)
+        full = np.fft.irfft(np.fft.rfft(ext, size, axis=0) * spec[:, None], size, axis=0)
+        start = len(self.fir) - 1
+        return full[start:start + frames]

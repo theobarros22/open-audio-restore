@@ -221,3 +221,17 @@ def test_cli_restore_then_check(tmp_path):
     run = subprocess.run([sys.executable, str(ROOT / "master.py"), "check", str(src)],
                          capture_output=True, text=True, cwd=ROOT)
     assert run.returncode == 1 and "polaridade" in run.stdout
+
+
+def test_streamed_eq_preset_matches_offline_eq(tmp_path):
+    from oar.mastering.eq import PRESETS
+    x = music(3.0) * 0.3
+    src = tmp_path / "in.wav"
+    write_wav(src, np.stack([x, x], 1), width=3)
+    out = tmp_path / "eq.wav"
+    run = subprocess.run([sys.executable, str(ROOT / "master.py"), "process", str(src), str(out),
+                          "--eq", "show-presenca", "--json"], capture_output=True, text=True, cwd=ROOT)
+    assert run.returncode == 0, run.stderr
+    y = read_wav(out)[:, 0]
+    want = equalize(read_wav(src)[:, 0], RATE, PRESETS["show-presenca"])
+    assert sdr(want, y) > 60

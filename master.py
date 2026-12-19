@@ -21,6 +21,7 @@ import wave
 
 from oar.ingest import conform_audio
 from oar.mastering.chain import process_file
+from oar.mastering.eq import PRESETS as EQ_PRESETS, EqProcessor
 from oar.mastering.dynamics import Deesser, DeesserSettings, LimiterSettings, TruePeakLimiter
 from oar.mastering.loudness import measure_file
 
@@ -90,8 +91,8 @@ def process(args):
             raise ValueError("Cannot reach a loudness target: the input is below the -70 LUFS gate.")
         gain_db = gain
     use_limiter = args.limit or gain_db != 0.0
-    if not (args.deess or use_limiter):
-        raise ValueError("Nothing to do: choose --deess, --limit, --gain or --target.")
+    if not (args.deess or use_limiter or args.eq):
+        raise ValueError("Nothing to do: choose --eq, --deess, --limit, --gain or --target.")
     deess = DeesserSettings(low_hz=args.deess_low, high_hz=args.deess_high, threshold_db=args.deess_threshold,
                             ratio=args.deess_ratio, max_reduction_db=args.deess_max)
     limit = LimiterSettings(ceiling_dbtp=args.ceiling, lookahead_ms=args.lookahead, release_ms=args.release,
@@ -101,6 +102,8 @@ def process(args):
 
     def factory(rate_hz, channels):
         chain = []
+        if args.eq:
+            chain.append(EqProcessor(rate_hz, channels, EQ_PRESETS[args.eq]))
         if args.deess:
             chain.append(Deesser(rate_hz, channels, deess))
         if use_limiter:
@@ -156,6 +159,9 @@ def process(args):
     print(f"True peak:          {_fmt(before.true_peak_dbtp, 'dBTP')} -> {_fmt(after.true_peak_dbtp, 'dBTP')}")
     print(f"Faixa (LRA):        {before.loudness_range_lu:.1f} LU -> {after.loudness_range_lu:.1f} LU")
     for key, value in result.stats.items():
+        if key.startswith("EqProcessor"):
+            print(f"EQ:                 {args.eq}")
+            continue
         label = "De-esser" if key.startswith("Deesser") else "Limitador"
         print(f"{label + ' (máx.):':<20}{-value:.1f} dB de redução")
     print(f"Tempo:              {result.elapsed_s:.2f} s (RTF {result.rtf:.3f})")
@@ -267,6 +273,8 @@ def main(argv=None):
     command.add_argument("source", type=Path)
     command.add_argument("output", type=Path)
     command.add_argument("--residual", type=Path, default=None, help="also write what was removed/added")
+    command.add_argument("--eq", choices=sorted(EQ_PRESETS), default=None,
+                         help="linear-phase EQ preset, applied first (show-presenca: +4 dB 3 kHz, +5 dB 7 kHz shelf)")
     command.add_argument("--deess", action="store_true", help="split-band de-esser")
     command.add_argument("--deess-low", type=float, default=5000.0, help="Hz (default 5000)")
     command.add_argument("--deess-high", type=float, default=10000.0, help="Hz (default 10000)")
